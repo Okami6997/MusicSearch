@@ -16,6 +16,7 @@
 
 ### Bug Fixes
 
+- **YouTube yt-dlp SABR format failure** — Stop forcing the affected `android,web` player clients. yt-dlp now uses its default clients plus the `tv` client, which restores extractable audio formats when YouTube's `web` client returns SABR-only streams.
 - **Download source selection** — A platform selected in URL resolution is now passed into the download queue and used exclusively; a failed selected provider no longer silently downloads through another service. Global YouTube Music and SoundCloud preferences are also honored, and YouTube URLs are no longer mislabeled as SoundCloud downloads.
 - **URL metadata propagation** — URL resolution now fetches metadata from supported direct providers (YouTube/SoundCloud, Spotify, Amazon Music, Deezer, and Apple Music) and forwards cover, duration, year, and track fields to downloads. Metadata lookup errors are logged and surfaced in the resolver UI; URL placeholders are no longer embedded as track titles.
 - **File Manager rename metadata** — A literal rename now updates the embedded title tag, in addition to template-generated metadata; refreshed file details no longer display stale metadata after a rename.

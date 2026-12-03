@@ -57,7 +57,7 @@ class YouTubeDownloader:
         """Common yt-dlp options that reduce 403s and noisy update warnings."""
         return [
             "--no-update",
-            "--extractor-args", "youtube:player_client=android,web",
+            "--extractor-args", "youtube:player_client=default,tv",
             "--add-header", "Accept-Language:en-US,en;q=0.9",
         ]
 

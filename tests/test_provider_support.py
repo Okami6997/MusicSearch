@@ -81,6 +81,25 @@ class ProviderSupportTests(unittest.TestCase):
         self.assertEqual(meta["year"], "2024")
         self.assertEqual(meta["duration_ms"], 245000)
 
+    def test_youtube_download_command_uses_sabr_compatible_clients(self):
+        downloader = YouTubeDownloader()
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = os.path.join(directory, "track.mp3")
+
+            def fake_run(command, **_kwargs):
+                with open(output_path, "wb") as audio_file:
+                    audio_file.write(b"audio")
+                return type("Result", (), {"returncode": 0, "stderr": ""})()
+
+            with patch("subprocess.run", side_effect=fake_run) as run:
+                self.assertEqual(
+                    downloader._download_with_ytdlp("zAiIgYOH4Ys", output_path),
+                    output_path,
+                )
+
+        command = run.call_args.args[0]
+        self.assertIn("youtube:player_client=default,tv", command)
+
     def test_rename_template_derives_embedded_metadata(self):
         meta = {
             "title": "Old Title",

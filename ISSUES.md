@@ -1,4 +1,5 @@
 ### Currently Pending Tasks:
+- [x] Fix YouTube downloads when yt-dlp's forced `android,web` clients return only SABR/image formats; use yt-dlp's default clients plus `tv`.
 - [x] Honor the selected platform when downloading a resolved track, instead of allowing fallback order to select another provider first.
 - [x] Fetch and pass provider metadata during URL resolution and download, and avoid embedding URL placeholders as track titles.
 - [x] Update embedded title metadata when a file is renamed to a literal filename, and refresh file-manager details after rename.
