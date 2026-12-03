@@ -1,4 +1,6 @@
 ### Currently Pending Tasks:
+- [x] Fix provider downloads failing across Tidal, Deezer, Qobuz, Amazon Music, and Spotify (GitHub: #30) — Added safe endpoint loading, endpoint pool fallbacks, explicit empty-pool errors, and reload support across proxy-backed providers.
+- [x] Add support for Pandora, Monochrome, and slsknet.org URL recognition/download routing (GitHub: #4) — Added Pandora gateway integration and URL parsing for Pandora, Monochrome, slsknet.org, and slskd.net.
 - [x] Restore Deezer, Qobuz, Tidal, and Amazon Music downloads using latest SpotiFLAC bypass gateways (implemented in [backend/deezer.py](backend/deezer.py), [backend/qobuz.py](backend/qobuz.py), [backend/tidal.py](backend/tidal.py), and [backend/amazon.py](backend/amazon.py))
 - [x] Implement a future self-hosted alternative guide using Cloudflare Workers (created [.github/ISSUE_TEMPLATE/self-hosted-proxy-plan.md](.github/ISSUE_TEMPLATE/self-hosted-proxy-plan.md))
 - [x] Show the service associated with the results (e.g., Spotify, Apple Music) in the search results

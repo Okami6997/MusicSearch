@@ -30,6 +30,9 @@ MUSIC_URL_PATTERNS = [
     re.compile(r"music\.youtube\.com/browse/"),
     re.compile(r"soundcloud\.com/"),
     re.compile(r"qobuz\.com/.+?/(album|track)/"),
+    re.compile(r"(pandora\.com|www\.pandora\.com)/"),
+    re.compile(r"(?:monochrome\.tf|eu-central\.monochrome\.tf|us-west\.monochrome\.tf)"),
+    re.compile(r"(?:slsknet\.org|slskd\.net)"),
 ]
 
 
@@ -119,6 +122,12 @@ def parse_music_url(url: str) -> dict:
             set_id = f"{m.group(1)}/sets/{m.group(2)}" if m else ""
             return {"platform": "soundcloud", "type": "playlist", "id": set_id}
         return {"platform": "soundcloud", "type": "track", "id": ""}
+    if "pandora.com" in url:
+        return {"platform": "pandora", "type": "track", "id": url}
+    if "monochrome.tf" in url:
+        return {"platform": "monochrome", "type": "track", "id": url}
+    if "slsknet.org" in url or "slskd.net" in url:
+        return {"platform": "slsknet", "type": "track", "id": url}
     # Generic — let song.link try to resolve it
     return {"platform": "unknown", "type": "unknown", "id": ""}
 

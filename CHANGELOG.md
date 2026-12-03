@@ -4,6 +4,9 @@
 
 ### New Features & Improvements
 
+- **Additional Provider Support** — Added Pandora URL/download support, Monochrome/Tidal gateway routing, and URL recognition for Monochrome and slsknet.org/slskd.net. Provider health reporting now uses the order: Tidal, Spotify, Deezer, Qobuz, Amazon, Pandora, Monochrome, slsknet.org, SoundCloud, YouTube.
+- **Provider Registry Resilience** — Provider endpoint loading now fails safely when the upstream proxy registry is unavailable or a provider has no configured endpoints. Tidal and Spotify download clients return descriptive errors instead of crashing or indexing empty endpoint pools.
+- **Provider Regression Tests** — Added focused tests for provider health ordering, Pandora/Monochrome/slsknet URL parsing, and empty Tidal endpoint handling.
 - **Bypass Audio Download Gateway Upgrades** — Integrated the latest stable open-source SpotiFLAC private bypass gateway endpoints for Deezer ([backend/deezer.py](backend/deezer.py)), Qobuz ([backend/qobuz.py](backend/qobuz.py)), Tidal ([backend/tidal.py](backend/tidal.py)), and Amazon Music ([backend/amazon.py](backend/amazon.py)) using secure POST structures and user-agent matching to ensure uninterrupted, high-quality audio downloads.
 - **Architectural Blueprint for Self-Hosted Proxies** — Authored a detailed Cloudflare Worker proxy workflow and direct deployment configuration template inside [.github/ISSUE_TEMPLATE/self-hosted-proxy-plan.md](.github/ISSUE_TEMPLATE/self-hosted-proxy-plan.md) to serve as a reliable fallback guide for self-hosted gateways.
 - **Global Proxy Support (Warp/System Proxy)** — Added support for `WARP_PROXY` and `ALL_PROXY` environment variables. All outgoing API and download HTTP/HTTPS sessions (including Amazon Music proxy, Spotify, Tidal, Deezer, Qobuz, etc.) are seamlessly routed through the proxy when configured.

@@ -46,6 +46,8 @@ class SpotifyDownloader:
         """
         if SpotifyDownloader._cached_token:
             return SpotifyDownloader._cached_token
+        if not self.session_url and not self.token_url:
+            raise ValueError("No Spotify download endpoints are configured")
 
         # Try the new session endpoint with an anonymous request
         for attempt in range(3):

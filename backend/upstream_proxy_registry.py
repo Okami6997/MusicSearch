@@ -138,7 +138,10 @@ def _prepend_unique(values: list[str], extra: list[str]) -> list[str]:
 
 def provider_overrides() -> dict:
     """Build endpoint overrides consumed by downloader classes."""
-    registry, _ = load_registry(force_refresh=False)
+    try:
+        registry, _ = load_registry(force_refresh=False)
+    except Exception:
+        registry = {}
 
     fallbacks = registry.get("fallbacks") or {}
     tidal_post = list((registry.get("tidal") or {}).get("post") or [])
@@ -160,6 +163,9 @@ def provider_overrides() -> dict:
         amazon_section.get("s", ""),
         amazon_section.get("mono", ""),
     ]
+    pandora_section = registry.get("pandora") or {}
+    pandora_base = pandora_section.get("zarz_base", "")
+    pandora_dl = pandora_section.get("zarz_dl", "")
 
     return {
         "tidal_post": _proxy_values(fallbacks, "tidal_post") + [u for u in tidal_post if isinstance(u, str) and u],
@@ -177,6 +183,15 @@ def provider_overrides() -> dict:
         "spotify_token": _proxy_values(fallbacks, "spotify_token"),
         "spotify_download": _proxy_values(fallbacks, "spotify_download"),
         "youtube_spotubedl": _proxy_values(fallbacks, "youtube_spotubedl"),
+        "pandora_download": ([pandora_base.rstrip("/") + pandora_dl] if pandora_base and pandora_dl else [])
+        + _proxy_values(fallbacks, "pandora_download"),
+        "slsknet_gateways": _proxy_values(fallbacks, "slsknet_gateways"),
+        "monochrome_apis": _proxy_values(fallbacks, "tidal_post")
+        + [u for u in (
+            "https://eu-central.monochrome.tf",
+            "https://us-west.monochrome.tf",
+            "https://api.monochrome.tf",
+        ) if u],
     }
 
 

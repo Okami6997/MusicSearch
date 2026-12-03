@@ -1,6 +1,6 @@
 # MusicSearch
 
-A web-based music search and download application. Search or paste any music platform URL, then download audio from Tidal, Spotify, Deezer, Qobuz, Amazon Music, YouTube Music, or SoundCloud with embedded metadata, cover art, lyrics, and genre info — optimized for Navidrome and Lidarr compatibility.
+A web-based music search and download application. Search or paste any music platform URL, then download audio from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, Monochrome, slsknet.org, YouTube Music, or SoundCloud with embedded metadata, cover art, lyrics, and genre info — optimized for Navidrome and Lidarr compatibility.
 
 > **Note:** Apple Music is not available as a download source. See [Limitations](#limitations) below.
 
@@ -11,9 +11,9 @@ A web-based music search and download application. Search or paste any music pla
 - **Search Source Toggles** — Show/hide result sections (Tracks, Artists, Albums) and individual services (Qobuz, Apple Music, YouTube, Deezer, SoundCloud, Tidal, Spotify, Amazon) using the filter modal in the Search UI
 - **Section Modals** — Clicking a section heading (Tracks, Artists, Albums) opens a full-screen modal with infinite scroll for browsing large result sets without clipping or layout constraints
 - **Album/Artist Detail Modal** — "View" button on album and artist rows opens a stacking detail modal with cover art, metadata, and track listing; artist expand includes per-album "View" buttons for drilling into track lists
-- **URL Resolve** — Paste any music URL (Tidal, Amazon, Deezer, Qobuz, Apple Music, YouTube Music, Soundcloud), including `on.soundcloud.com` short links, to find cross-platform links via SongLink
+- **URL Resolve** — Paste any music URL (Tidal, Amazon, Deezer, Qobuz, Apple Music, Pandora, Monochrome, slsknet.org, YouTube Music, Soundcloud), including `on.soundcloud.com` short links, to find cross-platform links via SongLink
 - **Album & Playlist Expansion** — Paste an album or playlist URL from Spotify, YouTube Music, Amazon Music, Apple Music, or SoundCloud and expand it into individual tracks with a single-click "Download All" batch action
-- **Multi-Source Download** — Downloads from Tidal, Spotify, Deezer, Qobuz, Amazon Music, YouTube Music, and SoundCloud with automatic failover
+- **Multi-Source Download** — Downloads from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, Monochrome, slsknet.org, YouTube Music, and SoundCloud with automatic failover
 - **Provider health and cooldown** — The queue detects failing services, backs them off temporarily, and shows retry timing and last-error info directly in the queue panel.
 - **Qobuz/Deezer Resolver Fallbacks** — Download resolvers use multiple provider endpoints with quality fallback for more resilient FLAC retrieval when a single upstream API is unavailable
 - **Lossless Audio** — FLAC (16-bit and 24-bit Hi-Res) from Tidal/Qobuz/Amazon; MP3 320kbps via yt-dlp from YouTube Music
@@ -71,7 +71,7 @@ Settings are available via the web UI (gear icon):
 | Setting | Options | Default |
 |---------|---------|---------|
 | Download Directory | Any writable path | `~/Music/SongsFetch` |
-| Preferred Source | Tidal, Spotify, Deezer, Qobuz, Amazon Music, YouTube Music, SoundCloud | Tidal |
+| Preferred Source | Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, Monochrome, slsknet.org, YouTube Music, SoundCloud | Tidal |
 | Quality | Lossless (16-bit), Hi-Res (24-bit) | Lossless |
 | Embed Lyrics | On/Off | On |
 | Auto-Resample | On/Off | On |

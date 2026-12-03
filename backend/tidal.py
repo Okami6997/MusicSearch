@@ -66,6 +66,11 @@ class TidalSearchClient:
 
     def _pick_api(self) -> str:
         """Pick the first healthy API endpoint."""
+        if not self.APIS:
+            self._api_url = ""
+            self.last_status = "error"
+            self.last_error = "No Tidal endpoints available"
+            return ""
         for api in self.APIS:
             try:
                 r = self.session.head(api, timeout=5)
@@ -84,6 +89,8 @@ class TidalSearchClient:
 
         try:
             api = self._pick_api()
+            if not api:
+                return []
 
             def _do_search():
                 # Try to use a search endpoint if available, otherwise fall back to
@@ -220,9 +227,17 @@ class TidalDownloader:
             self.api_pool = merge_proxy_list(self.api_pool, preferred)
         except Exception:
             pass
-        self.api_url = api_url or self._pick_api()
+        if api_url:
+            self.api_url = api_url
+        else:
+            try:
+                self.api_url = self._pick_api()
+            except ValueError:
+                self.api_url = ""
 
     def _pick_api(self) -> str:
+        if not self.api_pool:
+            raise ValueError("No Tidal proxy endpoints available")
         for api in self.api_pool:
             try:
                 if "zarz.moe" in api:
@@ -289,7 +304,9 @@ class TidalDownloader:
             self.api_url = original_api
 
     def _get_download_url_parallel(self, track_id: int, quality: str) -> tuple[str, str]:
-        ordered_apis = [self.api_url] + [api for api in self.APIS if api != self.api_url]
+        if not self.api_pool:
+            raise ValueError("No Tidal proxy endpoints available")
+        ordered_apis = [api for api in self.api_pool if api]
         errors = []
 
         with ThreadPoolExecutor(max_workers=min(len(ordered_apis), 6)) as executor:

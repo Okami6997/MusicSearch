@@ -23,6 +23,7 @@ from .history import add_download
 from .lyrics import LyricsClient
 from .metadata import Metadata, download_cover, embed_metadata
 from .musicbrainz import MusicBrainzClient
+from .pandora import PandoraDownloader
 from .qobuz import QobuzDownloader
 from .songlink import SongLinkClient, parse_music_url
 from .spotify import SpotifyDownloader
@@ -101,6 +102,7 @@ class DownloadManager:
         self.deezer = DeezerDownloader()
         self.youtube = YouTubeDownloader()
         self.spotify = SpotifyDownloader()
+        self.pandora = PandoraDownloader()
         self.songlink = SongLinkClient()
         self.lyrics = LyricsClient()
         self.musicbrainz = MusicBrainzClient()
@@ -148,7 +150,18 @@ class DownloadManager:
 
     def get_provider_health(self) -> list[dict]:
         now = time.time()
-        providers = ["Tidal", "Spotify", "Deezer", "Qobuz", "Amazon", "SoundCloud", "YouTube"]
+        providers = [
+            "Tidal",
+            "Spotify",
+            "Deezer",
+            "Qobuz",
+            "Amazon",
+            "Pandora",
+            "Monochrome",
+            "slsknet.org",
+            "SoundCloud",
+            "YouTube",
+        ]
         health = []
         for name in providers:
             key = name.lower()
@@ -206,6 +219,7 @@ class DownloadManager:
         self.deezer = DeezerDownloader()
         self.youtube = YouTubeDownloader()
         self.spotify = SpotifyDownloader()
+        self.pandora = PandoraDownloader()
 
     def _ensure_running(self):
         if not self._running:
@@ -653,6 +667,11 @@ class DownloadManager:
             asin = self.amazon.extract_asin(amazon_url)
             return self.amazon.download_by_asin(asin, d, f, cb)
 
+        def pandora_fn(d, f, cb):
+            if "pandora.com" not in (task.url or ""):
+                raise ValueError("No Pandora link")
+            return self.pandora.download_track(task.url, d, f, cb)
+
         def youtube_fn(d, f, cb):
             # Try direct URL first, fall back to text search
             if youtube_url:
@@ -715,6 +734,9 @@ class DownloadManager:
             sources.append(("YouTube", youtube_fn))
 
         sources.extend(cooled_down)
+
+        if "pandora.com" in (task.url or ""):
+            sources.insert(0, ("Pandora", pandora_fn))
 
         return sources
 
