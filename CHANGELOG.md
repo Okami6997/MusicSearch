@@ -16,6 +16,8 @@
 
 ### Bug Fixes
 
+- **YouTube Paste URL metadata (GitHub: #29)** — Direct YouTube/YouTube Music URLs now use yt-dlp metadata extraction to populate title, artist, album, cover art, duration, and release year before source fallback and embedding.
+- **Batch rename metadata synchronization (GitHub: #28)** — Batch rename now derives template-defined fields from the generated filename and rewrites embedded FLAC, MP3, and M4A tags after moving the file, preventing media-library metadata from retaining old values.
 - **Defensive JSON Parsing on Failing Proxy Networks** — Added try-catch defenses to raw `.json()` parsing in Deezer, Spotify, and Amazon API clients. When the proxy is down or returning HTML/Cloudflare blocks, the client raises safe, catchable, and descriptive `ValueError`s instead of crashing thread execution with raw `JSONDecodeError`s.
 - **SoundCloud URL Paste: short links and sets** — `on.soundcloud.com` short links are now expanded to their canonical SoundCloud URL before parsing and resolving. SoundCloud `/sets/` links are detected as playlists and expanded into track lists instead of being misclassified as single tracks.
 - **SoundCloud playlist tracks: full metadata hydration** — Playlist expansion now hydrates stub track objects returned by the SoundCloud API so every entry includes title, permalink URL, artist, and other required metadata. This fixes "Unknown" track titles and download requests failing with `url, isrc, or title+artist required`.

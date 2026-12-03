@@ -8,6 +8,8 @@ from mutagen.flac import FLAC
 from mutagen.id3 import ID3
 from mutagen.mp4 import MP4
 
+from .metadata import Metadata, embed_metadata
+
 AUDIO_EXTS = {".flac", ".mp3", ".m4a"}
 
 
@@ -274,7 +276,23 @@ def rename_files(files: list[str], fmt: str) -> list[dict]:
                 continue
             if new_path != fp:
                 os.rename(fp, new_path)
+
+            # Rebuild embedded tags from the rename template. This prevents
+            # the filename and media tags from diverging in players/libraries.
+            updated_meta = _derive_metadata_updates(meta, fmt, new_name, ext)
             result["success"] = True
+            try:
+                embed_metadata(new_path, Metadata(
+                    title=updated_meta.get("title", ""),
+                    artist=updated_meta.get("artist", ""),
+                    album=updated_meta.get("album", ""),
+                    album_artist=updated_meta.get("album_artist", ""),
+                    date=updated_meta.get("year", ""),
+                    track_number=updated_meta.get("track_number", 0),
+                    disc_number=updated_meta.get("disc_number", 0),
+                ))
+            except Exception as e:
+                result["error"] = f"Renamed successfully, but metadata update failed: {e}"
         except Exception as e:
             result["error"] = str(e)
         results.append(result)
@@ -323,6 +341,54 @@ def _sanitize(name: str) -> str:
     for c in '<>:"/\\|?*':
         name = name.replace(c, "")
     return name.strip()
+
+
+def _derive_metadata_updates(meta: dict, fmt: str, new_name: str, ext: str) -> dict:
+    """Extract template-defined metadata values from a generated filename."""
+    updated = dict(meta)
+    token_patterns = {
+        "{title}": ("title", r".+?"),
+        "{artist}": ("artist", r".+?"),
+        "{album}": ("album", r".+?"),
+        "{album_artist}": ("album_artist", r".+?"),
+        "{year}": ("year", r"\d{4}"),
+        "{date}": ("year", r"\d{4}(?:-\d{2}-\d{2})?"),
+        "{track}": ("track_number", r"\d+"),
+        "{disc}": ("disc_number", r"\d+"),
+    }
+
+    regex = "^"
+    used_keys = set()
+    for part in re.split(r"(\{(?:title|artist|album|album_artist|year|date|track|disc)\})", fmt):
+        if part in token_patterns:
+            key, pattern = token_patterns[part]
+            if key not in used_keys:
+                regex += f"(?P<{key}>{pattern})"
+                used_keys.add(key)
+            else:
+                regex += pattern
+        elif part:
+            regex += re.escape(part)
+    regex += re.escape(ext) + "$"
+
+    try:
+        match = re.match(regex, new_name, flags=re.IGNORECASE)
+    except re.error:
+        return updated
+    if not match:
+        return updated
+
+    for key in ("title", "artist", "album", "album_artist", "year"):
+        value = match.groupdict().get(key)
+        if value:
+            updated[key] = value.strip()
+    track = match.groupdict().get("track_number")
+    if track:
+        updated["track_number"] = _int_val(track)
+    disc = match.groupdict().get("disc_number")
+    if disc:
+        updated["disc_number"] = _int_val(disc)
+    return updated
 
 
 def _empty_meta() -> dict:

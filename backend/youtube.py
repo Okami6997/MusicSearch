@@ -92,6 +92,58 @@ class YouTubeDownloader:
 
         return ""
 
+    @staticmethod
+    def _metadata_from_info(info: dict) -> dict:
+        """Normalize yt-dlp track metadata into the application's metadata shape."""
+        if not isinstance(info, dict):
+            return {}
+        title = str(info.get("track") or info.get("title") or "").strip()
+        artist = str(
+            info.get("artist")
+            or info.get("channel")
+            or info.get("uploader")
+            or ""
+        ).strip()
+        album = str(info.get("album") or "").strip()
+        thumbnail = str(info.get("thumbnail") or "").strip()
+        thumbnails = info.get("thumbnails") or []
+        if not thumbnail and thumbnails:
+            thumbnail = str(thumbnails[-1].get("url") or "").strip()
+        upload_date = str(info.get("release_date") or info.get("upload_date") or "").strip()
+        year = upload_date[:4] if len(upload_date) >= 4 else ""
+        duration_ms = int((info.get("duration") or 0) * 1000)
+        return {
+            "title": title,
+            "artist": artist,
+            "album": album,
+            "cover_url": thumbnail,
+            "duration_ms": duration_ms,
+            "year": year,
+        }
+
+    def fetch_track_metadata(self, youtube_url: str) -> dict:
+        """Fetch title, artist, album, artwork, duration, and year for a YouTube URL."""
+        try:
+            from yt_dlp import YoutubeDL
+        except Exception as e:
+            raise ValueError("yt-dlp not found") from e
+
+        video_id = ""
+        try:
+            video_id = self.extract_video_id(youtube_url)
+        except Exception:
+            video_id = ""
+        canonical_url = f"https://music.youtube.com/watch?v={video_id}" if video_id else youtube_url
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "noplaylist": True,
+        }
+        with YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(canonical_url, download=False)
+        return self._metadata_from_info(info or {})
+
     def search_tracks(self, query: str, limit: int = 20) -> list[dict]:
         """Search YouTube Music for tracks and return a list of results.
 

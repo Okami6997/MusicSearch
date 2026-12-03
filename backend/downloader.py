@@ -300,6 +300,23 @@ class DownloadManager:
                             pass
                 elif parsed["platform"] == "youtube" and parsed["type"] != "album":
                     links["youtube_url"] = task.url
+                    if not self._has_real_title(task) or not task.artist or not task.album:
+                        try:
+                            ymeta = self.youtube.fetch_track_metadata(task.url)
+                            task.title = ymeta.get("title", "") or task.title
+                            task.artist = ymeta.get("artist", "") or task.artist
+                            task.album = ymeta.get("album", "") or task.album
+                            task.cover_url = ymeta.get("cover_url", "") or task.cover_url
+                            task.duration_ms = ymeta.get("duration_ms", 0) or task.duration_ms
+                            task.year = ymeta.get("year", "") or task.year
+                            if ymeta.get("title"):
+                                links["title"] = ymeta["title"]
+                            if ymeta.get("artist"):
+                                links["artist"] = ymeta["artist"]
+                            if ymeta.get("album"):
+                                links["album"] = ymeta["album"]
+                        except Exception:
+                            pass
                 elif parsed["platform"] == "deezer" and parsed["type"] == "track":
                     links["deezer_url"] = task.url
                 elif parsed["platform"] == "soundcloud":

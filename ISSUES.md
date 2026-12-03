@@ -1,4 +1,6 @@
 ### Currently Pending Tasks:
+- [x] Fix direct YouTube Music URL downloads so title, artist, album, artwork, duration, and year are fetched before download and embedded metadata (GitHub: #29)
+- [x] Synchronize embedded audio metadata during batch rename so filename templates update media tags as well as filenames (GitHub: #28)
 - [x] Fix provider downloads failing across Tidal, Deezer, Qobuz, Amazon Music, and Spotify (GitHub: #30) — Added safe endpoint loading, endpoint pool fallbacks, explicit empty-pool errors, and reload support across proxy-backed providers.
 - [x] Add support for Pandora, Monochrome, and slsknet.org URL recognition/download routing (GitHub: #4) — Added Pandora gateway integration and URL parsing for Pandora, Monochrome, slsknet.org, and slskd.net.
 - [x] Restore Deezer, Qobuz, Tidal, and Amazon Music downloads using latest SpotiFLAC bypass gateways (implemented in [backend/deezer.py](backend/deezer.py), [backend/qobuz.py](backend/qobuz.py), [backend/tidal.py](backend/tidal.py), and [backend/amazon.py](backend/amazon.py))

@@ -24,7 +24,7 @@ A web-based music search and download application. Search or paste any music pla
 - **Navidrome/Lidarr Compatible** — Full metadata and lyrics embedding ensures downloaded tracks are recognized by media servers without requiring companion files
 - **Audio Analysis** — Analyze audio files for codec, sample rate, bit depth, duration, and bitrate (FFprobe)
 - **Audio Resampling** — Change sample rate and bit depth of audio files (FFmpeg), with batch processing
-- **File Manager** — Browse audio files, view metadata, and batch rename using format templates
+- **File Manager** — Browse audio files, view metadata, and batch rename using format templates; renaming synchronizes embedded title, artist, album, track, disc, and year tags with the template
 - **Operation History** — SQLite-based history tracking downloads, resampling, renaming, and analysis operations
 - **Download Validation** — Duration-based validation to detect preview/sample files, including SoundCloud tracks that expose separate preview and full-length durations
 - **Persistent settings** — Download preferences now persist across restarts using a local settings file.
