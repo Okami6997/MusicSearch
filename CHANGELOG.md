@@ -16,6 +16,9 @@
 
 ### Bug Fixes
 
+- **Download source selection** — A platform selected in URL resolution is now passed into the download queue and used exclusively; a failed selected provider no longer silently downloads through another service. Global YouTube Music and SoundCloud preferences are also honored, and YouTube URLs are no longer mislabeled as SoundCloud downloads.
+- **URL metadata propagation** — URL resolution now fetches metadata from supported direct providers (YouTube/SoundCloud, Spotify, Amazon Music, Deezer, and Apple Music) and forwards cover, duration, year, and track fields to downloads. Metadata lookup errors are logged and surfaced in the resolver UI; URL placeholders are no longer embedded as track titles.
+- **File Manager rename metadata** — A literal rename now updates the embedded title tag, in addition to template-generated metadata; refreshed file details no longer display stale metadata after a rename.
 - **YouTube Paste URL metadata (GitHub: #29)** — Direct YouTube/YouTube Music URLs now use yt-dlp metadata extraction to populate title, artist, album, cover art, duration, and release year before source fallback and embedding.
 - **Batch rename metadata synchronization (GitHub: #28)** — Batch rename now derives template-defined fields from the generated filename and rewrites embedded FLAC, MP3, and M4A tags after moving the file, preventing media-library metadata from retaining old values.
 - **Defensive JSON Parsing on Failing Proxy Networks** — Added try-catch defenses to raw `.json()` parsing in Deezer, Spotify, and Amazon API clients. When the proxy is down or returning HTML/Cloudflare blocks, the client raises safe, catchable, and descriptive `ValueError`s instead of crashing thread execution with raw `JSONDecodeError`s.

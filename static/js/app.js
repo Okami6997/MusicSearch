@@ -854,7 +854,7 @@
             { key: "deezer", name: "Deezer", url: data.deezer_url },
             { key: "youtube", name: "YouTube Music", url: data.youtube_url },
             { key: "soundcloud", name: "SoundCloud", url: data.soundcloud_url },
-            { key: "apple", name: "Apple Music", url: data.apple_url },
+            { key: "apple", name: "Apple Music (metadata only)", url: data.apple_url },
         ];
 
         $("#platform-list").innerHTML = platforms.map((p) => {
@@ -868,6 +868,10 @@
 
         // Add click handler for platform selection
         $("#platform-list").querySelectorAll(".platform-item.available").forEach((el) => {
+            if (el.dataset.platform === "apple") {
+                el.title = "Apple Music provides metadata only; choose another download source";
+                return;
+            }
             el.style.cursor = "pointer";
             el.addEventListener("click", () => {
                 $("#platform-list").querySelectorAll(".platform-item").forEach((e) => e.style.outline = "");
@@ -893,6 +897,9 @@
             actionsHtml += `<div class="info-row"><strong>Track:</strong> ${esc(title)}</div>`;
             actionsHtml += `<div class="info-row"><strong>Artist:</strong> ${esc(artist)}</div>`;
         }
+        if (data.metadata_error) {
+            actionsHtml += `<div class="info-row text-danger">Metadata lookup failed: ${esc(data.metadata_error)}</div>`;
+        }
         // Playlist download button
         if (isPlaylist) {
             const src = parsed.platform === "spotify" ? "spotify" : "apple_music";
@@ -909,7 +916,10 @@
                 title,
                 artist,
                 album,
-                fallbackUrl: data.tidal_url || data.spotify_url || data.amazon_url || data.youtube_url || data.soundcloud_url || data.apple_url || "",
+                coverUrl: data.cover_url || "",
+                durationMs: data.duration_ms || 0,
+                year: data.year || "",
+                fallbackUrl: data.tidal_url || data.spotify_url || data.amazon_url || data.deezer_url || data.youtube_url || data.soundcloud_url || data.apple_url || "",
             };
             actionsHtml += `<button class="btn-primary" style="margin-top:12px" onclick="window.sfDownloadResolvedTrack()">Download Track</button>`;
         }
@@ -923,16 +933,20 @@
             toast("No downloadable source URL found for this track", "error");
             return;
         }
-        window.sfDownload(dlUrl, ctx.isrc || "", ctx.title || "", ctx.artist || "", ctx.album || "", "", 0);
+        window.sfDownload(
+            dlUrl, ctx.isrc || "", ctx.title || "", ctx.artist || "", ctx.album || "",
+            ctx.coverUrl || "", ctx.durationMs || 0, 0, 0, 0, ctx.year || "",
+            window._selectedPlatform || ""
+        );
     };
 
     // ── Download ────────────────────────────────────────────
-    window.sfDownload = async function (url, isrc, title, artist, album, cover, durationMs, trackNumber, totalTracks, discNumber, year) {
+    window.sfDownload = async function (url, isrc, title, artist, album, cover, durationMs, trackNumber, totalTracks, discNumber, year, source) {
         try {
             const resp = await fetch("/api/download", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ url, isrc, title, artist, album, cover_url: cover, duration_ms: durationMs, track_number: trackNumber || 0, total_tracks: totalTracks || 0, disc_number: discNumber || 0, year: year || "" }),
+                body: JSON.stringify({ url, isrc, title, artist, album, cover_url: cover, duration_ms: durationMs, track_number: trackNumber || 0, total_tracks: totalTracks || 0, disc_number: discNumber || 0, year: year || "", source: source || "" }),
             });
             const data = await resp.json();
             if (data.error) throw new Error(data.error);
@@ -1398,7 +1412,13 @@
             const data = await resp.json();
             if (data.error) throw new Error(data.error);
             const success = data.filter((r) => r.success).length;
-            toast(`Renamed ${success}/${data.length} files`, "success");
+            const errors = data.filter((r) => r.error).length;
+            toast(
+                `Renamed ${success}/${data.length} files${errors ? `; ${errors} operation(s) reported errors` : ""}`,
+                errors ? "error" : "success"
+            );
+            $("#file-detail").classList.add("hidden");
+            $("#file-detail").innerHTML = "";
             loadFiles(); // refresh
         } catch (e) {
             toast(e.message, "error");

@@ -58,6 +58,7 @@ class DownloadTask:
     year: str = ""
     cover_url: str = ""
     duration_ms: int = 0
+    requested_source: str = ""
     track_number: int = 0
     total_tracks: int = 0
     disc_number: int = 0
@@ -75,6 +76,7 @@ class DownloadTask:
             "id": self.id, "url": self.url, "isrc": self.isrc,
             "title": self.title, "artist": self.artist, "album": self.album,
             "cover_url": self.cover_url, "duration_ms": self.duration_ms,
+            "requested_source": self.requested_source,
             "status": self.status, "progress": self.progress,
             "error": self.error, "output_path": self.output_path,
             "source": self.source, "year": self.year,
@@ -127,13 +129,15 @@ class DownloadManager:
                   duration_ms: int = 0, track_number: int = 0,
                   total_tracks: int = 0, disc_number: int = 0,
                   total_discs: int = 0, year: str = "",
-                  batch_id: str = "", batch_seq: int = 0) -> str:
+                  batch_id: str = "", batch_seq: int = 0,
+                  requested_source: str = "") -> str:
         """Add a track to the download queue. Provide URL or ISRC."""
         task_id = str(uuid.uuid4())[:8]
         task = DownloadTask(
             id=task_id, url=url, isrc=isrc,
             title=title or url or isrc, artist=artist,
             album=album, year=year, cover_url=cover_url, duration_ms=duration_ms,
+            requested_source=requested_source,
             track_number=track_number, total_tracks=total_tracks,
             disc_number=disc_number, total_discs=total_discs,
             batch_id=batch_id, batch_seq=batch_seq,
@@ -300,27 +304,25 @@ class DownloadManager:
                             pass
                 elif parsed["platform"] == "youtube" and parsed["type"] != "album":
                     links["youtube_url"] = task.url
-                    if not self._has_real_title(task) or not task.artist or not task.album:
+                    if (
+                        not self._has_real_title(task) or not task.artist or not task.album
+                        or not task.cover_url or not task.duration_ms or not task.year
+                    ):
                         try:
                             ymeta = self.youtube.fetch_track_metadata(task.url)
-                            task.title = ymeta.get("title", "") or task.title
-                            task.artist = ymeta.get("artist", "") or task.artist
-                            task.album = ymeta.get("album", "") or task.album
-                            task.cover_url = ymeta.get("cover_url", "") or task.cover_url
-                            task.duration_ms = ymeta.get("duration_ms", 0) or task.duration_ms
-                            task.year = ymeta.get("year", "") or task.year
-                            if ymeta.get("title"):
-                                links["title"] = ymeta["title"]
-                            if ymeta.get("artist"):
-                                links["artist"] = ymeta["artist"]
-                            if ymeta.get("album"):
-                                links["album"] = ymeta["album"]
-                        except Exception:
-                            pass
+                            self._apply_track_metadata(task, ymeta, links)
+                        except Exception as e:
+                            print(f"[Metadata] YouTube lookup failed: {e}")
                 elif parsed["platform"] == "deezer" and parsed["type"] == "track":
                     links["deezer_url"] = task.url
                 elif parsed["platform"] == "soundcloud":
                     links["soundcloud_url"] = task.url
+                    if not self._has_real_title(task) or not task.artist or not task.album:
+                        try:
+                            scmeta = self.youtube.fetch_track_metadata(task.url)
+                            self._apply_track_metadata(task, scmeta, links)
+                        except Exception as e:
+                            print(f"[Metadata] SoundCloud lookup failed: {e}")
                 elif parsed["platform"] == "spotify" and parsed["type"] == "track":
                     links["spotify_url"] = task.url
                     has_real_title = self._has_real_title(task)
@@ -570,6 +572,19 @@ class DownloadManager:
             return False
         return True
 
+    @staticmethod
+    def _apply_track_metadata(task: DownloadTask, metadata: dict, links: dict) -> None:
+        """Fill missing task metadata from a provider response."""
+        for field in ("title", "artist", "album", "cover_url", "duration_ms", "year"):
+            value = metadata.get(field)
+            if field == "title" and value and not DownloadManager._has_real_title(task):
+                setattr(task, field, value)
+            elif field != "title" and value and not getattr(task, field):
+                setattr(task, field, value)
+        for field in ("title", "artist", "album"):
+            if metadata.get(field) and not links.get(field):
+                links[field] = metadata[field]
+
     def _download(self, task: DownloadTask, links: dict, isrc: str,
                   progress_cb) -> str:
         # Lidarr-compatible layout: Artist / Album (Year) / track - Title
@@ -699,15 +714,9 @@ class DownloadManager:
             raise ValueError("No YouTube URL and no title/artist for search")
 
         def soundcloud_fn(d, f, cb):
-            # First try the original SoundCloud URL via yt-dlp, then mapped YouTube,
-            # then title/artist text search.
             if soundcloud_url:
                 return self.youtube.download_external_url(soundcloud_url, d, f, cb)
-            if youtube_url:
-                return self.youtube.download_track(youtube_url, d, f, cb)
-            if task.title and task.artist:
-                return self.youtube.search_and_download(task.title, task.artist, d, f, cb)
-            raise ValueError("No mapped stream for SoundCloud track")
+            raise ValueError("No SoundCloud URL")
 
         order = {
             "tidal": ("Tidal", tidal_fn, bool(tidal_url)),
@@ -716,10 +725,39 @@ class DownloadManager:
             "qobuz": ("Qobuz", qobuz_fn, bool(isrc)),
             "amazon": ("Amazon", amazon_fn, bool(amazon_url)),
         }
-        pref = self.preferred_source.lower()
+        if task.requested_source:
+            requested_source = task.requested_source.lower()
+            direct_sources = {
+                "tidal": ("Tidal", bool(tidal_url), tidal_fn),
+                "spotify": ("Spotify", bool(spotify_url), spotify_fn),
+                "deezer": ("Deezer", bool(deezer_url), deezer_fn),
+                "qobuz": ("Qobuz", bool(isrc), qobuz_fn),
+                "amazon": ("Amazon", bool(amazon_url), amazon_fn),
+                "youtube": ("YouTube", bool(youtube_url or task.title and task.artist), youtube_fn),
+                "youtube_music": ("YouTube", bool(youtube_url or task.title and task.artist), youtube_fn),
+                "soundcloud": ("SoundCloud", bool(soundcloud_url), soundcloud_fn),
+                "apple": ("Apple Music", False, None),
+                "apple_music": ("Apple Music", False, None),
+                "itunes": ("Apple Music", False, None),
+            }
+            selected = direct_sources.get(requested_source)
+            if not selected:
+                raise ValueError(f"Unsupported selected download source: {requested_source}")
+            if not selected[1]:
+                raise ValueError(f"Selected download source is unavailable: {selected[0]}")
+            return [(selected[0], selected[2])]
 
-        # Preferred source is only allowed to reorder the primary providers.
-        # SoundCloud and YouTube remain fixed fallbacks after the normal sources.
+        pref = self.preferred_source.lower()
+        preferred_fallbacks = {
+            "youtube": ("YouTube", youtube_fn, bool(youtube_url or task.title and task.artist)),
+            "youtube_music": ("YouTube", youtube_fn, bool(youtube_url or task.title and task.artist)),
+            "soundcloud": ("SoundCloud", soundcloud_fn, bool(soundcloud_url)),
+        }
+        if pref in preferred_fallbacks:
+            name, fn, has_data = preferred_fallbacks[pref]
+            if has_data:
+                sources.append((name, fn))
+
         if pref in order:
             name, fn, has_data = order.pop(pref)
             if has_data and not self._is_source_in_backoff(name):
@@ -728,20 +766,23 @@ class DownloadManager:
         # Then remaining sources that actually have data.
         with_data = []
         for key, (name, fn, has_data) in order.items():
-            if has_data and not self._is_source_in_backoff(name):
+            if has_data and not self._is_source_in_backoff(name) and not any(
+                existing_name == name for existing_name, _ in sources
+            ):
                 with_data.append((name, fn))
         sources.extend(with_data)
 
         # Providers in cooldown are appended after healthy primaries and fallback-only sources.
         cooled_down = []
         for key, (name, fn, has_data) in order.items():
-            if has_data and self._is_source_in_backoff(name):
+            if has_data and self._is_source_in_backoff(name) and not any(
+                existing_name == name for existing_name, _ in sources
+            ):
                 cooled_down.append((name, fn))
 
-        # SoundCloud fallback — appended after all other sources.
-        # Uses YouTube as its fallback internally.
+        # SoundCloud fallback — only when a SoundCloud URL is available.
         soundcloud_in_sources = any(n.lower() == "soundcloud" for n, _ in sources)
-        if not soundcloud_in_sources and (bool(soundcloud_url) or bool(youtube_url) or bool(task.title and task.artist)):
+        if not soundcloud_in_sources and soundcloud_url:
             sources.append(("SoundCloud", soundcloud_fn))
 
         # YouTube last resort — only appended after all other sources including SoundCloud.
@@ -820,7 +861,8 @@ class DownloadManager:
 
     def _embed(self, filepath: str, task: DownloadTask, isrc: str):
         meta = Metadata(
-            title=task.title, artist=task.artist, album=task.album,
+            title=task.title if self._has_real_title(task) else "",
+            artist=task.artist, album=task.album,
             album_artist=task.artist,
             track_number=task.track_number or 0,
             total_tracks=task.total_tracks or 0,

@@ -1,4 +1,7 @@
 ### Currently Pending Tasks:
+- [x] Honor the selected platform when downloading a resolved track, instead of allowing fallback order to select another provider first.
+- [x] Fetch and pass provider metadata during URL resolution and download, and avoid embedding URL placeholders as track titles.
+- [x] Update embedded title metadata when a file is renamed to a literal filename, and refresh file-manager details after rename.
 - [x] Fix direct YouTube Music URL downloads so title, artist, album, artwork, duration, and year are fetched before download and embedded metadata (GitHub: #29)
 - [x] Synchronize embedded audio metadata during batch rename so filename templates update media tags as well as filenames (GitHub: #28)
 - [x] Fix provider downloads failing across Tidal, Deezer, Qobuz, Amazon Music, and Spotify (GitHub: #30) — Added safe endpoint loading, endpoint pool fallbacks, explicit empty-pool errors, and reload support across proxy-backed providers.

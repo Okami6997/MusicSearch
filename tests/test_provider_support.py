@@ -1,7 +1,13 @@
+import os
+import tempfile
 import unittest
+from unittest.mock import patch
 
-from backend.downloader import DownloadManager
-from backend.filemanager import _derive_metadata_updates, generate_filename
+from mutagen.id3 import ID3, TALB, TIT2, TPE1
+
+import app as app_module
+from backend.downloader import DownloadManager, DownloadTask
+from backend.filemanager import _derive_metadata_updates, generate_filename, read_audio_metadata, rename_files
 from backend.songlink import is_music_url, parse_music_url
 from backend.tidal import TidalDownloader, TidalSearchClient
 from backend.youtube import YouTubeDownloader
@@ -93,6 +99,104 @@ class ProviderSupportTests(unittest.TestCase):
         self.assertEqual(updated["title"], "Old Title")
         self.assertEqual(updated["artist"], "Old Artist")
         self.assertEqual(updated["track_number"], 1)
+
+    def test_literal_rename_updates_mp3_title_tag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "old-name.mp3")
+            tags = ID3()
+            tags.add(TIT2(encoding=3, text="Old Title"))
+            tags.add(TPE1(encoding=3, text="Test Artist"))
+            tags.add(TALB(encoding=3, text="Test Album"))
+            tags.save(path)
+
+            result = rename_files([path], "Updated Title")
+
+            self.assertTrue(result[0]["success"], result[0]["error"])
+            self.assertEqual(
+                read_audio_metadata(result[0]["new_path"])["title"],
+                "Updated Title",
+            )
+
+    def test_selected_youtube_source_is_first_download_attempt(self):
+        manager = DownloadManager()
+        manager.preferred_source = "tidal"
+        task = DownloadTask(
+            url="https://music.youtube.com/watch?v=abcdefghijk",
+            title="Track",
+            artist="Artist",
+            requested_source="youtube",
+        )
+
+        sources = manager._ordered_sources({
+            "tidal_url": "https://tidal.com/track/1",
+            "youtube_url": task.url,
+            "soundcloud_url": "https://soundcloud.com/artist/track",
+        }, "", task)
+
+        self.assertEqual(sources[0][0], "YouTube")
+        self.assertEqual([name for name, _ in sources], ["YouTube"])
+
+    def test_global_youtube_preference_is_honored_without_soundcloud_url(self):
+        manager = DownloadManager()
+        manager.preferred_source = "youtube"
+        task = DownloadTask(title="Track", artist="Artist")
+
+        sources = manager._ordered_sources({
+            "tidal_url": "https://tidal.com/track/1",
+            "youtube_url": "https://music.youtube.com/watch?v=abcdefghijk",
+        }, "", task)
+
+        names = [name for name, _ in sources]
+        self.assertEqual(names[0], "YouTube")
+        self.assertNotIn("SoundCloud", names)
+
+    def test_youtube_resolve_includes_provider_metadata(self):
+        app_module.app.config["TESTING"] = True
+        client = app_module.app.test_client()
+        with (
+            patch.object(
+                app_module.songlink_client,
+                "check_availability",
+                return_value={"title": "", "artist": "", "album": ""},
+            ),
+            patch.object(
+                app_module.download_manager.youtube,
+                "fetch_track_metadata",
+                return_value={
+                    "title": "Resolved Title",
+                    "artist": "Resolved Artist",
+                    "album": "Resolved Album",
+                    "cover_url": "https://example.test/cover.jpg",
+                    "duration_ms": 180000,
+                    "year": "2024",
+                },
+            ),
+            patch.object(app_module.history, "add_fetch"),
+        ):
+            response = client.get(
+                "/api/resolve?url=https%3A%2F%2Fmusic.youtube.com%2Fwatch%3Fv%3Dabcdefghijk"
+            )
+
+        self.assertEqual(response.status_code, 200)
+        result = response.get_json()
+        self.assertEqual(result["title"], "Resolved Title")
+        self.assertEqual(result["artist"], "Resolved Artist")
+        self.assertEqual(result["cover_url"], "https://example.test/cover.jpg")
+        self.assertEqual(result["duration_ms"], 180000)
+
+    def test_download_api_passes_requested_source(self):
+        app_module.app.config["TESTING"] = True
+        client = app_module.app.test_client()
+        with patch.object(app_module.download_manager, "add_track", return_value="task-id") as add_track:
+            response = client.post("/api/download", json={
+                "url": "https://music.youtube.com/watch?v=abcdefghijk",
+                "source": "youtube",
+                "title": "Resolved Title",
+                "artist": "Resolved Artist",
+            })
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(add_track.call_args.kwargs["requested_source"], "youtube")
 
 
 if __name__ == "__main__":

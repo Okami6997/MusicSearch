@@ -237,6 +237,47 @@ def resolve_url():
     try:
         parsed = parse_music_url(url)
         links = songlink_client.check_availability(url, original_url=url)
+        metadata = {}
+        try:
+            platform = parsed.get("platform")
+            if platform in ("youtube", "soundcloud"):
+                metadata = download_manager.youtube.fetch_track_metadata(url)
+            elif platform == "spotify":
+                metadata = download_manager.spotify.fetch_track_metadata(url)
+            elif platform == "amazon":
+                metadata = download_manager.amazon.fetch_track_metadata(url)
+            elif platform == "deezer" and parsed.get("type") == "track":
+                track = download_manager.deezer.fetch_track(
+                    download_manager.deezer.extract_track_id(url)
+                )
+                artist_data = track.get("artist") or {}
+                album_data = track.get("album") or {}
+                metadata = {
+                    "title": track.get("title", ""),
+                    "artist": artist_data.get("name", "") if isinstance(artist_data, dict) else "",
+                    "album": album_data.get("title", "") if isinstance(album_data, dict) else "",
+                    "cover_url": (
+                        album_data.get("cover_xl") or album_data.get("cover_big")
+                        or album_data.get("cover_medium") or ""
+                    ) if isinstance(album_data, dict) else "",
+                    "duration_ms": int(track.get("duration", 0) or 0) * 1000,
+                }
+            elif platform == "apple_music" and parsed.get("type") == "song":
+                track = download_manager.applemusic.lookup_track(int(parsed["id"]))
+                metadata = {
+                    "title": track.get("trackName", ""),
+                    "artist": track.get("artistName", ""),
+                    "album": track.get("collectionName", ""),
+                    "cover_url": track.get("artworkUrl100", "").replace("100x100", "600x600"),
+                    "duration_ms": track.get("trackTimeMillis", 0),
+                    "year": str(track.get("releaseDate", ""))[:4],
+                }
+        except Exception as e:
+            app.logger.warning("Metadata lookup failed for %s: %s", url, e)
+            links["metadata_error"] = str(e)
+        for field in ("title", "artist", "album", "cover_url", "duration_ms", "year"):
+            if metadata.get(field) and not links.get(field):
+                links[field] = metadata[field]
         links["parsed"] = parsed
         # Save to fetch history
         try:
@@ -1204,6 +1245,7 @@ def download():
         album=body.get("album", ""),
         cover_url=body.get("cover_url", ""),
         duration_ms=int(body.get("duration_ms", 0)),
+        requested_source=str(body.get("source", "")).strip().lower(),
         track_number=int(body.get("track_number", 0)),
         total_tracks=int(body.get("total_tracks", 0)),
         disc_number=int(body.get("disc_number", 0)),

@@ -346,6 +346,13 @@ def _sanitize(name: str) -> str:
 def _derive_metadata_updates(meta: dict, fmt: str, new_name: str, ext: str) -> dict:
     """Extract template-defined metadata values from a generated filename."""
     updated = dict(meta)
+    if not any(token in fmt for token in (
+        "{title}", "{artist}", "{album}", "{album_artist}",
+        "{year}", "{date}", "{track}", "{disc}",
+    )):
+        updated["title"] = os.path.splitext(new_name)[0].strip()
+        return updated
+
     token_patterns = {
         "{title}": ("title", r".+?"),
         "{artist}": ("artist", r".+?"),
