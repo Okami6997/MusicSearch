@@ -1,5 +1,5 @@
 {
-  "_fetched_at": 1797895837,
+  "_fetched_at": 1797940095,
   "registry": {
     "acoustid": {
       "client": "bDjK6RXxPL",
@@ -112,7 +112,7 @@
       "wjhe_stream": "https://music.wjhe.top/api/music/migu/url"
     },
     "monochrome-token": {
-      "token": "Bearer eyJraWQiOiJ2OU1GbFhqWSIsImFsZyI6IkVTMjU2In0.eyJ0eXBlIjoibzJfYWNjZXNzIiwic2NvcGUiOiIiLCJnVmVyIjowLCJzVmVyIjowLCJjaWQiOjEzNTU3LCJhdCI6IklOVEVSTkFMIiwiZXhwIjoxNzk3OTAwNzAyLCJpc3MiOiJodHRwczovL2F1dGgudGlkYWwuY29tL3YxIn0.zqw71RFI3sDJVudFZclRd4FdsdJSujH3fPM4XbgPrXw3zbQcfAVllgKj9_Uo6_HUAoYzrR3WYnJntoaRFCt_sQ"
+      "token": "Bearer eyJraWQiOiJ2OU1GbFhqWSIsImFsZyI6IkVTMjU2In0.eyJ0eXBlIjoibzJfYWNjZXNzIiwic2NvcGUiOiIiLCJnVmVyIjowLCJzVmVyIjowLCJjaWQiOjEzNTU3LCJhdCI6IklOVEVSTkFMIiwiZXhwIjoxNzk3OTMyNzc4LCJpc3MiOiJodHRwczovL2F1dGgudGlkYWwuY29tL3YxIn0.OjSoW9nkLC_aUw-amoLTZO7RB2vSmdQwGHfutaOkwsePY14foeP5dSxFxKt-1RYPOFfL11q-Yq_z4IzEHj32Yw"
     },
     "netease": {
       "gdstudio": "https://music-api.gdstudio.xyz/api.php"
