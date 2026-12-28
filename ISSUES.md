@@ -59,11 +59,12 @@
 - [x] Fix Deezer albums, ISRC detection and Tidal lookup speed.
 - [x] Fix the audio preview and the size of its button (GitHub: #32).
 - [x] Make search failures visible and stable: status of each source, retries, next Tidal gateway, ISRC search, multilingual tests (GitHub: #27).
+- [x] Keep the original audio stream of YouTube and SoundCloud, without a second encoding (GitHub: #20). Real upscaling to lossless is not possible.
 - [x] Replace SongLink, which closed its public API: own track matching, Tidal and Amazon albums from public pages (GitHub: #33).
 - [ ] Repair the Amazon Music search. Amazon removed the `csrf` field from its public `config.json`.
 - [ ] Integrate with Spotify API for metadata retrieval
 - [ ] Create a user-friendly interface for selecting download options
-- [ ] Implement error handling for failed downloads
+- [x] Implement error handling for failed downloads: automatic retry, retry button, clear reasons (GitHub: #3)
 - [ ] Create a feature to manage downloaded music (e.g., organize by artist, album)
 - [ ] Implement a feature to automatically update the music library with new releases
 - [ ] Add a feature to allow users to customize the download quality (e.g., bitrate)

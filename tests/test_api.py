@@ -104,6 +104,14 @@ class OriginTests(ApiTestCase):
         self.assertEqual([r.status_code for r in (direct, tls_proxy, host_proxy)], [200, 200, 200])
 
 
+class RetryTests(ApiTestCase):
+    def test_retry_route(self):
+        for started, code in ((True, 200), (False, 409)):
+            self.manager.retry_task.return_value = started
+            self.assertEqual(self.send("POST", "/api/queue/retry/abc").status_code, code)
+            self.manager.retry_task.assert_called_with("abc")
+
+
 class DeleteTests(ApiTestCase):
     def delete(self, name):
         path = os.path.join(self.tmp, name)

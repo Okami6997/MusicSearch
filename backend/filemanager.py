@@ -7,10 +7,11 @@ import subprocess
 from mutagen.flac import FLAC
 from mutagen.id3 import ID3
 from mutagen.mp4 import MP4
+from mutagen.oggopus import OggOpus
 
 from .metadata import Metadata, embed_metadata
 
-AUDIO_EXTS = {".flac", ".mp3", ".m4a"}
+AUDIO_EXTS = {".flac", ".mp3", ".m4a", ".opus"}
 
 
 def list_directory(dir_path: str) -> list[dict]:
@@ -41,7 +42,8 @@ def list_audio_files(dir_path: str) -> list[dict]:
         raise FileNotFoundError(f"Directory not found: {dir_path}")
 
     result = []
-    for root, _, files in os.walk(dir_path):
+    for root, dirs, files in os.walk(dir_path):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
         for name in sorted(files):
             ext = os.path.splitext(name)[1].lower()
             if ext in AUDIO_EXTS:
@@ -84,7 +86,8 @@ def search_audio_files(dir_path: str, query: str = "", metadata_filters: dict | 
 
     needs_metadata = bool(q or filters)
     results = []
-    for root, _, files in os.walk(dir_path):
+    for root, dirs, files in os.walk(dir_path):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
         for name in sorted(files):
             ext = os.path.splitext(name)[1].lower()
             if ext not in AUDIO_EXTS:
@@ -130,13 +133,15 @@ def search_audio_files(dir_path: str, query: str = "", metadata_filters: dict | 
 
 
 def read_audio_metadata(filepath: str) -> dict:
-    """Read metadata from an audio file (FLAC, MP3, M4A)."""
+    """Read metadata from an audio file (FLAC, Opus, MP3, M4A)."""
     if not os.path.isfile(filepath):
         raise FileNotFoundError(f"File not found: {filepath}")
 
     ext = os.path.splitext(filepath)[1].lower()
     if ext == ".flac":
-        return _read_flac(filepath)
+        return _read_vorbis(FLAC(filepath))
+    elif ext == ".opus":
+        return _read_vorbis(OggOpus(filepath))
     elif ext == ".mp3":
         return _read_mp3(filepath)
     elif ext == ".m4a":
@@ -145,8 +150,7 @@ def read_audio_metadata(filepath: str) -> dict:
         raise ValueError(f"Unsupported format: {ext}")
 
 
-def _read_flac(fp: str) -> dict:
-    f = FLAC(fp)
+def _read_vorbis(f: FLAC | OggOpus) -> dict:
     tags = f.tags or {}
     return {
         "title": _first(tags, "title"),

@@ -16,11 +16,11 @@ A web-based music search and download application. Search or paste any music pla
 - **Multi-Source Download** — Downloads from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, YouTube Music, and SoundCloud with automatic failover; the configured preferred source is attempted first (after the healthy sources while it is in cooldown), while a source explicitly selected on the URL resolution screen is used exclusively
 - **Provider health and cooldown** — The queue detects failing services, backs them off temporarily, and shows retry timing and last-error info directly in the queue panel.
 - **Qobuz/Deezer Resolver Fallbacks** — Download resolvers use multiple provider endpoints with quality fallback for more resilient FLAC retrieval when a single upstream API is unavailable
-- **Lossless Audio** — FLAC (16-bit and 24-bit Hi-Res) from Tidal/Qobuz/Amazon; MP3 320kbps via yt-dlp from YouTube Music, using player clients with extractable audio formats
-- **Auto-Resample to Hi-Res FLAC** — Every download is automatically resampled to 192kHz/24-bit FLAC using FFmpeg (toggle in Settings). Non-FLAC sources are converted; files already at target spec are skipped
+- **Lossless Audio** — FLAC (16-bit and 24-bit Hi-Res) from Tidal/Qobuz/Amazon; the original stream (Opus, M4A or MP3) via yt-dlp from YouTube Music and SoundCloud, without a second encoding
+- **Auto-Resample to Hi-Res FLAC** — Lossless downloads are automatically resampled to 192kHz/24-bit FLAC using FFmpeg (toggle in Settings). Files already at target spec are skipped. Lossy files (Opus, M4A, MP3) stay as they are, because a FLAC of them is larger but not better
 - **Preview Playback** — 30-second DRM-free preview buttons appear on Deezer and iTunes search results; a shared audio player auto-stops when a new preview or a new search starts, or when the track window closes
-- **Rich Metadata Embedding** — Title, artist, album, album artist, track number, disc number, total tracks, year, genre (MusicBrainz), label, ISRC, and cover art (FLAC, MP3, M4A)
-- **Lyrics** — Synced and plain lyrics from LRCLIB, embedded directly into audio files (USLT frames in MP3, ©lyr atoms in M4A, LYRICS tags in FLAC) for full Subsonic API/Navidrome compatibility
+- **Rich Metadata Embedding** — Title, artist, album, album artist, track number, disc number, total tracks, year, genre (MusicBrainz), label, ISRC, and cover art (FLAC, Opus, MP3, M4A)
+- **Lyrics** — Synced and plain lyrics from LRCLIB, embedded directly into audio files (USLT frames in MP3, ©lyr atoms in M4A, LYRICS tags in FLAC and Opus) for full Subsonic API/Navidrome compatibility
 - **Navidrome/Lidarr Compatible** — Full metadata and lyrics embedding ensures downloaded tracks are recognized by media servers without requiring companion files
 - **Audio Analysis** — Analyze audio files for codec, sample rate, bit depth, duration, and bitrate (FFprobe)
 - **Audio Resampling** — Change sample rate and bit depth of audio files (FFmpeg), with batch processing
@@ -89,7 +89,7 @@ Settings are available via the web UI (gear icon):
 | Preferred Source | Tidal, Spotify, Qobuz, Amazon Music, YouTube Music, Deezer, SoundCloud | Tidal |
 | Quality | Lossless (16-bit), Hi-Res (24-bit) | Lossless |
 | Embed Lyrics | On/Off | On |
-| Auto-Resample | On/Off | On |
+| Auto-Resample (lossless files only) | On/Off | On |
 
 ### Environment Variables
 
@@ -222,7 +222,8 @@ Configure the external webhook payload URL as:
 | GET | `/api/search/expand?kind=...&source=...&id=...` | List the tracks of an album, or the albums of an artist |
 | GET | `/api/providers/health` | Get the status, cooldown and last error of each provider |
 | POST | `/api/queue/cancel/<task_id>` | Cancel one download |
-| POST | `/api/queue/cancel-all` | Cancel all queued and active downloads |
+| POST | `/api/queue/cancel-all` | Cancel all queued and active downloads, and planned retries |
+| POST | `/api/queue/retry/<task_id>` | Start a failed or cancelled download again |
 | GET | `/api/resample/schedule` | List scheduled resample jobs |
 | POST | `/api/resample/schedule` | Schedule a resample job (kept in memory until restart) |
 | DELETE | `/api/resample/schedule/<job_id>` | Delete a scheduled job that is not running |
@@ -250,8 +251,8 @@ MusicSearch/
 │   ├── search.py           # Amazon Music + Spotify search clients
 │   ├── qobuz.py            # Qobuz downloader (ISRC-based search)
 │   ├── amazon.py           # Amazon Music downloader
-│   ├── youtube.py          # YouTube Music downloader (MP3 via proxy APIs)
-│   ├── metadata.py         # FLAC/MP3/M4A metadata embedding (mutagen)
+│   ├── youtube.py          # YouTube Music downloader (original stream, MP3 only via proxy APIs)
+│   ├── metadata.py         # FLAC/Opus/MP3/M4A metadata embedding (mutagen)
 │   ├── lyrics.py           # LRCLIB lyrics client
 │   ├── musicbrainz.py      # MusicBrainz genre/label/year lookup
 │   ├── analysis.py         # Audio analysis (FFprobe)
@@ -269,6 +270,7 @@ MusicSearch/
 │   └── sync_upstream_proxies.py    # Updates the committed gateway list
 ├── tests/
 │   ├── test_albums.py              # Tidal and Amazon albums
+│   ├── test_audio_format.py        # Original audio format, Opus tags
 │   ├── test_api.py                 # HTTP API, origin check, settings
 │   ├── test_links.py               # Same track on other platforms
 │   ├── test_provider_support.py    # Providers, URL parsing, rename
@@ -277,6 +279,7 @@ MusicSearch/
 │   ├── test_search.py              # Search status, retries, multilingual queries
 │   ├── frontend_escaping.test.js   # HTML and JavaScript escaping
 │   ├── preview_player.test.js      # Audio preview
+│   ├── queue_view.test.js          # Queue buttons and messages
 │   ├── resolve_view.test.js        # Resolve screen
 │   └── search_status.test.js       # "Not available" line
 ├── templates/

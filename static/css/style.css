@@ -348,6 +348,8 @@ input, select { font: inherit; color: inherit; }
     transition: background var(--transition), border-color var(--transition);
 }
 .btn-stop-task:hover { background: color-mix(in srgb, var(--danger) 15%, transparent); border-color: var(--danger); }
+.btn-retry-task { color: var(--primary); font-size: 14px; }
+.btn-retry-task:hover { background: color-mix(in srgb, var(--primary) 15%, transparent); border-color: var(--primary); }
 .btn-danger {
     padding: 8px 16px; border: 1px solid var(--danger); border-radius: var(--radius);
     font-size: 14px; color: var(--danger); background: transparent;

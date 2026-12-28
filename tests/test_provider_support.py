@@ -84,16 +84,16 @@ class ProviderSupportTests(unittest.TestCase):
     def test_youtube_download_command_uses_sabr_compatible_clients(self):
         downloader = YouTubeDownloader()
         with tempfile.TemporaryDirectory() as directory:
-            output_path = os.path.join(directory, "track.mp3")
+            output_path = os.path.join(directory, "track.opus")
 
-            def fake_run(command, **_kwargs):
-                with open(output_path, "wb") as audio_file:
+            def fake_run(command, cwd, **_kwargs):
+                with open(os.path.join(cwd, "audio.opus"), "wb") as audio_file:
                     audio_file.write(b"audio")
                 return type("Result", (), {"returncode": 0, "stderr": ""})()
 
             with patch("subprocess.run", side_effect=fake_run) as run:
                 self.assertEqual(
-                    downloader._download_with_ytdlp("zAiIgYOH4Ys", output_path),
+                    downloader.download_track("https://youtu.be/zAiIgYOH4Ys", directory, "track.flac"),
                     output_path,
                 )
 

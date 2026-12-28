@@ -1,6 +1,7 @@
 """Download orchestrator - manages downloads from multiple sources."""
 
 import os
+import re
 import tempfile
 import time
 import traceback
@@ -8,7 +9,7 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from enum import Enum
-from threading import Lock, Thread, main_thread
+from threading import Lock, Thread, Timer, main_thread
 from typing import Callable, Optional
 
 import requests as _req
@@ -24,6 +25,7 @@ from .metadata import Metadata, download_cover, embed_metadata
 from .musicbrainz import MusicBrainzClient
 from .pandora import PandoraDownloader
 from .qobuz import QobuzDownloader
+from .search import classify_search_error
 from .songlink import SongLinkClient, parse_music_url
 from .spotify import SpotifyDownloader
 from .tidal import TidalDownloader
@@ -47,6 +49,8 @@ class _CancelledError(Exception):
 
 
 _FINISHED = (DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED)
+# Seconds before each automatic retry of a failed download.
+RETRY_DELAYS = (30, 120)
 
 
 @dataclass
@@ -72,6 +76,8 @@ class DownloadTask:
     source: str = ""
     batch_id: str = ""
     batch_seq: int = 0
+    attempts: int = 0  # automatic retries so far
+    retry_at: float = 0.0  # time of the next automatic retry
 
     def to_dict(self) -> dict:
         return {
@@ -82,7 +88,7 @@ class DownloadTask:
             "status": self.status, "progress": self.progress,
             "error": self.error, "output_path": self.output_path,
             "source": self.source, "year": self.year,
-            "batch_id": self.batch_id,
+            "batch_id": self.batch_id, "retry_at": self.retry_at,
         }
 
 
@@ -191,24 +197,68 @@ class DownloadManager:
         dropped = []
         with self._lock:
             for task in self.tasks.values():
-                if task_id not in (None, task.id) or task.status in _FINISHED:
+                if task_id not in (None, task.id):
+                    continue
+                if task.retry_at:
+                    task.status, task.retry_at = DownloadStatus.CANCELLED, 0.0
+                    dropped.append(task)
+                if task.status in _FINISHED:
                     continue
                 self._cancelled_ids.add(task.id)
                 if task.status == DownloadStatus.QUEUED:
                     task.status = DownloadStatus.CANCELLED
                     dropped.append(task)
+        # Read before the callbacks: a retry clears the batch of a task.
+        batches = {t.batch_id for t in dropped if t.batch_id}
         for task in dropped:
             self._notify(task)
-        for bid in {t.batch_id for t in dropped if t.batch_id}:
+        for bid in batches:
             self._flush_batch(bid)
 
     def clear_completed(self):
         with self._lock:
             self.tasks = OrderedDict(
                 (k, v) for k, v in self.tasks.items()
-                if v.status not in _FINISHED
+                if v.status not in _FINISHED or v.retry_at
             )
             self._cancelled_ids.intersection_update(self.tasks)
+
+    def retry_task(self, task_id: str) -> bool:
+        """Queue a failed or cancelled download again."""
+        return self._requeue(task_id)
+
+    def _requeue(self, task_id: str, planned: Optional[float] = None) -> bool:
+        with self._lock:
+            task = self.tasks.get(task_id)
+            if not task or task.status not in (DownloadStatus.FAILED, DownloadStatus.CANCELLED):
+                return False
+            if planned is None:
+                task.attempts = 0
+            elif task.retry_at != planned:
+                return False
+            # Without its batch: the later tracks must not wait for it again.
+            task.batch_id = task.error = task.source = ""
+            task.progress = task.retry_at = 0.0
+            task.status = DownloadStatus.QUEUED
+            self._cancelled_ids.discard(task_id)
+        self._notify(task)
+        self._ensure_running()
+        return True
+
+    def _set_failed(self, task: DownloadTask):
+        """End a failed task and plan its next try. The caller holds the lock."""
+        if task.id in self._cancelled_ids:
+            self._cancelled_ids.discard(task.id)
+            task.status, task.error = DownloadStatus.CANCELLED, "Cancelled"
+            return
+        task.status = DownloadStatus.FAILED
+        if task.attempts < len(RETRY_DELAYS):
+            delay = RETRY_DELAYS[task.attempts]
+            task.attempts += 1
+            task.retry_at = time.time() + delay
+            timer = Timer(delay, self._requeue, (task.id, task.retry_at))
+            timer.daemon = True
+            timer.start()
 
     def reload_provider_clients(self):
         """Re-create provider clients so refreshed endpoint overrides are picked up."""
@@ -501,7 +551,8 @@ class DownloadManager:
             self._check_cancelled(task)
 
             # Auto-resample to 192kHz/24-bit if enabled
-            if self.auto_resample:
+            # A lossy file stays as it is: a FLAC of it is larger, not better.
+            if self.auto_resample and filepath.endswith(".flac"):
                 task.status = DownloadStatus.RESAMPLING
                 self._notify(task)
                 from .resample import resample_inplace
@@ -516,7 +567,7 @@ class DownloadManager:
             task.output_path = filepath
 
             # Save to history
-            fmt = "MP3" if filepath.endswith(".mp3") else "FLAC"
+            fmt = os.path.splitext(filepath)[1][1:].upper()
             try:
                 add_download({
                     "url": task.url, "title": task.title,
@@ -535,20 +586,22 @@ class DownloadManager:
                 self._notify(task)
 
         except _CancelledError:
+            batch_id = task.batch_id
             task.status = DownloadStatus.CANCELLED
             task.error = "Cancelled"
             with self._lock:
                 self._cancelled_ids.discard(task.id)
             self._notify(task)
-            if task.batch_id:
-                self._flush_batch(task.batch_id)
+            if batch_id:
+                self._flush_batch(batch_id)
         except Exception as e:
             task.error = str(e)
             traceback.print_exc()
             if task.batch_id:
                 self._flush_batch_completion(task, failed=True)
             else:
-                task.status = DownloadStatus.FAILED
+                with self._lock:
+                    self._set_failed(task)
                 self._notify(task)
 
     @staticmethod
@@ -643,10 +696,18 @@ class DownloadManager:
                 self._record_source_failure(name, str(e))
                 task.error = f"{name} failed, trying next source"
                 self._notify(task)
-                errors.append(f"{name}: {e}")
+                errors.append(f"{name}: {self._short_reason(e)}")
 
-        raise ValueError(
-            f"All sources failed for '{task.title}': " + "; ".join(errors))
+        raise ValueError("; ".join(errors) or "No source has this track")
+
+    @staticmethod
+    def _short_reason(exc: Exception) -> str:
+        text = classify_search_error(exc)[1]
+        # yt-dlp gives the reason after "ERROR:".
+        text = text.partition("ERROR: ")[2] or text
+        # The addresses of gateways help nobody and hide the reason.
+        text = re.sub(r"\s*(?:for url: ?)?https?://\S+|\w+Pool\(host=[^)]*\):? ?", "", text).strip()
+        return (text or type(exc).__name__).splitlines()[0][:120]
 
     def _ordered_sources(self, links: dict, isrc: str, task: DownloadTask):
         sources = []
@@ -842,8 +903,11 @@ class DownloadManager:
                        for t in self.tasks.values()):
                     break
                 task, failed = buffer.pop(seq)
-                task.status = DownloadStatus.FAILED if failed else DownloadStatus.COMPLETED
-                self._cancelled_ids.discard(task.id)
+                if failed:
+                    self._set_failed(task)
+                else:
+                    task.status = DownloadStatus.COMPLETED
+                    self._cancelled_ids.discard(task.id)
                 flushed.append(task)
             if not buffer:
                 self._batch_buffer.pop(bid, None)

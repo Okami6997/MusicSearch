@@ -7,7 +7,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from backend.downloader import DownloadManager, DownloadStatus
+import requests
+
+from backend.downloader import DownloadManager, DownloadStatus, DownloadTask
 from backend.tidal import TidalDownloader
 
 WAIT = 3
@@ -289,6 +291,230 @@ class SourceOrderTests(QueueTestCase):
 
     def test_preferred_is_first_among_cooled_down(self):
         self.assertEqual(self.order("tidal", "spotify"), ["SoundCloud", "YouTube", "Tidal", "Spotify"])
+
+
+class RetryTests(QueueTestCase):
+    def setUp(self):
+        super().setUp()
+        self.delays((0.01, 0.01))
+
+    def delays(self, values):
+        patcher = patch("backend.downloader.RETRY_DELAYS", values)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def wait_until(self, condition):
+        deadline = time.time() + WAIT
+        while not condition() and time.time() < deadline:
+            time.sleep(0.005)
+        self.assertTrue(condition())
+
+    def test_failed_download_starts_again_two_times(self):
+        self.failing.add("a")
+        seen = []
+        self.manager.on_progress = lambda task: seen.append((task["status"], bool(task["retry_at"])))
+        a = self.add("a")
+        self.wait_until(lambda: seen[-1] == ("failed", False))
+        time.sleep(0.05)
+        self.assertEqual(seen.count(("failed", True)), 2)
+        self.assertEqual(self.calls, ["a"] * 3)
+        self.assertEqual(self.manager.tasks[a].to_dict()["retry_at"], 0)
+        self.assertEqual(self.manager.tasks[a].error, "boom")
+
+    def test_automatic_retry_can_succeed(self):
+        self.delays((0.05,))
+        self.failing.add("a")
+        a = self.add("a")
+        self.assert_status(a, DownloadStatus.FAILED)
+        self.assertGreater(self.manager.tasks[a].retry_at, 0)
+        self.failing.clear()
+        self.assert_status(a, DownloadStatus.COMPLETED)
+        self.assertEqual((self.manager.tasks[a].error, self.manager.tasks[a].retry_at), ("", 0))
+
+    def test_retry_by_hand(self):
+        self.delays(())
+        self.failing.add("a")
+        a = self.add("a")
+        self.assert_status(a, DownloadStatus.FAILED)
+        self.failing.clear()
+        self.assertTrue(self.manager.retry_task(a))
+        self.assert_status(a, DownloadStatus.COMPLETED)
+        self.assertFalse(self.manager.retry_task(a))
+        self.assertFalse(self.manager.retry_task("unknown"))
+
+    def test_retry_by_hand_gives_new_automatic_retries(self):
+        self.failing.add("a")
+        a = self.add("a")
+        self.wait_until(lambda: len(self.calls) == 3 and self.status(a) == DownloadStatus.FAILED)
+        self.manager.retry_task(a)
+        self.wait_until(lambda: len(self.calls) == 6)
+
+    def test_cancelled_download_can_start_again(self):
+        self.hold("a")
+        a = self.add("a")
+        self.wait_started("a")
+        self.assertFalse(self.manager.retry_task(a))
+        self.manager.cancel_task(a)
+        self.release("a")
+        self.assert_status(a, DownloadStatus.CANCELLED)
+        self.assertTrue(self.manager.retry_task(a))
+        self.assert_status(a, DownloadStatus.COMPLETED)
+
+    def test_retry_by_hand_replaces_the_planned_one(self):
+        self.delays((0.1,))
+        self.failing.add("a")
+        a = self.add("a")
+        self.assert_status(a, DownloadStatus.FAILED)
+        self.failing.clear()
+        self.manager.retry_task(a)
+        self.assert_status(a, DownloadStatus.COMPLETED)
+        time.sleep(0.15)
+        self.assertEqual(self.calls, ["a", "a"])
+
+    def test_cancel_stops_the_planned_retry(self):
+        self.delays((0.1,))
+        self.failing.update("ab")
+        a, b = self.add("a"), self.add("b")
+        self.assert_status(a, DownloadStatus.FAILED)
+        self.assert_status(b, DownloadStatus.FAILED)
+        self.manager.cancel_task(a)
+        self.assertEqual((self.status(a), self.status(b)), (DownloadStatus.CANCELLED, DownloadStatus.FAILED))
+        self.manager.cancel_all()
+        self.assertEqual(self.status(b), DownloadStatus.CANCELLED)
+        time.sleep(0.15)
+        self.assertEqual(sorted(self.calls), ["a", "b"])
+
+    def test_clear_completed_keeps_a_planned_retry(self):
+        self.delays((60,))
+        self.failing.add("a")
+        a = self.add("a")
+        self.assert_status(a, DownloadStatus.FAILED)
+        self.manager.clear_completed()
+        self.assertIn(a, self.manager.tasks)
+        self.manager.cancel_task(a)
+        self.manager.clear_completed()
+        self.assertEqual(self.manager.tasks, {})
+
+    def test_failed_album_track_does_not_hold_the_album(self):
+        self.delays((0.1,))
+        self.failing.add("a")
+        a, b = self.add_batch("a", "b")
+        self.assert_status(b, DownloadStatus.COMPLETED)
+        self.assertEqual(self.status(a), DownloadStatus.FAILED)
+        self.failing.clear()
+        self.assert_status(a, DownloadStatus.COMPLETED)
+
+    def test_running_retry_does_not_hold_the_album(self):
+        self.delays(())
+        self.failing.add("a")
+        self.hold("b")
+        a, b = self.add_batch("a", "b")
+        self.wait_started("b")
+        self.assert_status(a, DownloadStatus.FAILED)
+        self.failing.clear()
+        self.hold("a")
+        self.manager.retry_task(a)
+        self.wait_until(lambda: self.calls.count("a") == 2)
+        self.release("b")
+        self.assert_status(b, DownloadStatus.COMPLETED)
+        self.release("a")
+        self.assert_status(a, DownloadStatus.COMPLETED)
+
+    def test_download_that_was_cancelled_in_the_queue_can_start_again(self):
+        self.manager._max_workers = 1
+        self.hold("x")
+        self.add("x")
+        self.wait_started("x")
+        a = self.add("a")
+        self.manager.cancel_task(a)
+        self.assertTrue(self.manager.retry_task(a))
+        self.release("x")
+        self.assert_status(a, DownloadStatus.COMPLETED)
+
+    def test_retry_while_a_cancelled_track_leaves_its_album(self):
+        self.hold("a")
+        a, b = self.add_batch("a", "b")
+        self.wait_started("a", "b")
+        seen = []
+
+        def on_progress(task):
+            if task["id"] == a and task["status"] == "cancelled" and not seen:
+                seen.append(a)
+                self.manager.retry_task(a)
+
+        self.manager.on_progress = on_progress
+        self.manager.cancel_task(a)
+        self.release("a")
+        self.assert_status(b, DownloadStatus.COMPLETED)
+        self.assert_status(a, DownloadStatus.COMPLETED)
+
+    def test_cancel_of_a_failed_track_that_waits_for_its_album(self):
+        self.failing.add("b")
+        for cancel in (self.manager.cancel_task, lambda _: self.manager.cancel_all()):
+            self.calls.clear()
+            self.started.clear()
+            self.gates.clear()
+            self.hold("a")
+            a, b = self.add_batch("a", "b")
+            self.wait_until(lambda: 1 in self.manager._batch_buffer.get("b", {}))
+            cancel(b)
+            self.release("a")
+            self.assert_status(b, DownloadStatus.CANCELLED)
+            time.sleep(0.05)
+            self.assertEqual((self.calls.count("b"), self.manager.tasks[b].retry_at), (1, 0))
+
+    def test_cancel_at_the_last_failure(self):
+        def download(task, *args):
+            self.calls.append(task.title)
+            self.manager.cancel_task(task.id)
+            raise ValueError("boom")
+
+        self.manager._download = download
+        a = self.add("a")
+        self.assert_status(a, DownloadStatus.CANCELLED)
+        time.sleep(0.05)
+        self.assertEqual((self.calls, self.manager._cancelled_ids), (["a"], set()))
+
+    def test_retry_while_a_queued_track_leaves_its_album(self):
+        self.manager._max_workers = 1
+        self.hold("x")
+        self.add("x")
+        self.wait_started("x")
+        a, b = self.add_batch("a", "b")
+        self.manager._batch_buffer["b"] = {1: (self.manager.tasks[b], False)}
+        self.manager.tasks[b].status = DownloadStatus.EMBEDDING
+        self.manager.on_progress = lambda task: task["status"] == "cancelled" and self.manager.retry_task(task["id"])
+        self.manager.cancel_task(a)
+        self.assertEqual(self.status(b), DownloadStatus.COMPLETED)
+
+    def test_planned_retry_does_not_stop_the_exit(self):
+        self.failing.add("a")
+        with patch("backend.downloader.Timer") as timer:
+            self.assert_status(self.add("a"), DownloadStatus.FAILED)
+        self.assertIs(timer.return_value.daemon, True)
+
+    def test_error_text_is_short(self):
+        def fail(error):
+            def run(*args):
+                raise error
+            return run
+
+        manager = DownloadManager(tempfile.mkdtemp())
+        manager._ordered_sources = lambda *a: [
+            ("Tidal", fail(requests.Timeout("https://host.example/?key=1"))), ("Deezer", fail(ValueError(" "))),
+            ("YouTube", fail(ValueError("proxy: 403 Forbidden for url: https://gw.example/d; end\nTraceback"))),
+            ("Amazon", fail(ValueError("failed: HTTPSConnectionPool(host='gw.example', port=443): Max retries"))),
+            ("Qobuz", fail(ValueError("https://gw.example: HTTP 403"))),
+            ("SoundCloud", fail(ValueError("x" * 200 + " yt-dlp: ERROR: [youtube] a: Video unavailable"))), ("Spotify", fail(ValueError("x" * 500)))]
+        task = DownloadTask(id="1", title="t", artist="a", album="b")
+        with self.assertRaises(ValueError) as caught:
+            manager._download(task, {}, "", None)
+        self.assertEqual(str(caught.exception), "Tidal: timeout; Deezer: ValueError; YouTube: proxy: 403 Forbidden end; "
+                         "Amazon: failed: Max retries; Qobuz: HTTP 403; SoundCloud: [youtube] a: Video unavailable; "
+                         f"Spotify: {'x' * 120}")
+        manager._ordered_sources = lambda *a: []
+        with self.assertRaisesRegex(ValueError, "^No source has this track$"):
+            manager._download(task, {}, "", None)
 
 
 class WorkerTests(QueueTestCase):

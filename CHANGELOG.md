@@ -24,6 +24,9 @@
 
 ### Bug Fixes
 
+- **Failed downloads (GitHub: #3)** The app starts a failed download again after 30 seconds and after 2 minutes. The queue shows the time of the next try and has a button to start a failed or cancelled download again. The error text names the reason for each source.
+- **Original audio format (GitHub: #20)** Songs from YouTube and SoundCloud keep their original stream, usually Opus or M4A. Before, the app encoded them to MP3 and then to a 192 kHz FLAC, which lost quality and made large files. The setting Auto-resample now applies to lossless files only. Files that you already have do not change, and a new download does not replace them. If the name exists, the new file gets a number.
+- **Opus files (GitHub: #20)** The app writes tags, cover and lyrics to Opus files, and the File Manager supports them.
 - **SongLink replaced (GitHub: #33)** SongLink closed its public API. The app now finds the same track on Deezer, Spotify and Apple Music itself, by ISRC or by title, artists, version, language and length. Without a safe match it shows no link. YouTube Music shows as available without a link.
 - **Tidal and Amazon albums (GitHub: #33)** Both open and download again. The track list comes from the public album pages. Pasted track links of both services show their title and artist again.
 - **Pasted links (GitHub: #33)** Download Track now uses the pasted link when no platform is selected. Pandora links, and Qobuz links with known track data, can be downloaded from the Resolve screen. Short Qobuz links such as `open.qobuz.com/track/123` are accepted.
