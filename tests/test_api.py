@@ -225,14 +225,37 @@ class AlbumTests(ApiTestCase):
                 self.assertIn("no data", response.get_json()["error"])
         self.manager.add_track.assert_not_called()
 
-    def test_tidal_album_is_refused_with_one_message(self):
+    def tidal_rows(self, **kwargs):
+        patcher = patch.object(app_module.tidal, "fetch_album_tracks", create=True, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def test_tidal_album(self):
+        row = {"title": "One", "artist": "A", "album": "Alb", "cover_url": "c", "duration_ms": 1000,
+               "track_number": 1, "total_tracks": 2, "disc_number": 1, "year": "2001",
+               "isrc": "USAAA0000001", "url": "https://tidal.com/browse/track/1", "source": "tidal"}
+        fetch = self.tidal_rows(return_value=[row, {**row, "disc_number": 2}])
+        download, expand, resolve = self.open_album("tidal", "777", "https://tidal.com/browse/album/777")
+        self.assertEqual(download.get_json(), {"task_ids": ["task", "task"], "count": 2})
+        first = self.manager.add_track.call_args_list[0].kwargs
+        self.assertEqual((first["url"], first["isrc"], first["year"], first["total_discs"], first["batch_seq"]),
+                         (row["url"], row["isrc"], "2001", 2, 0))
+        self.assertEqual(expand.get_json()["items"][0], row)
+        self.assertEqual((resolve.get_json()["platform"], resolve.get_json()["count"]), ("tidal", 2))
+        self.assertEqual({c.args for c in fetch.call_args_list}, {("777",)})
+
+    def test_amazon_album_counts_its_discs(self):
+        rows = [{"title": "One", "disc_number": 1}, {"title": "Two", "disc_number": 2}]
+        with patch("backend.amazon.AmazonDownloader.expand_album", return_value=rows):
+            self.assertEqual(self.download("amazon", "B000000000").status_code, 200)
+        calls = self.manager.add_track.call_args_list
+        self.assertEqual([(c.kwargs["disc_number"], c.kwargs["total_discs"]) for c in calls], [(1, 2), (2, 2)])
+
+    def test_tidal_album_page_without_data(self):
+        self.tidal_rows(side_effect=ValueError("Tidal page has no track data"))
         for response in self.open_album("tidal", "777", "https://tidal.com/browse/album/777"):
-            self.assertEqual(response.status_code, 400)
-            self.assertEqual(response.get_json(), {"error": (
-                "Tidal albums cannot be opened, because SongLink closed its public API. "
-                "Use the same album from another source."
-            )})
-        self.get.assert_not_called()
+            self.assertEqual(response.status_code, 500)
+            self.assertIn("no track data", response.get_json()["error"])
         self.manager.add_track.assert_not_called()
 
     def test_tidal_track_and_playlist_urls_are_unchanged(self):

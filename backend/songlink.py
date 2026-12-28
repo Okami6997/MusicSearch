@@ -1,9 +1,21 @@
-"""SongLink client for resolving any music URL to other platforms."""
+"""Parse music URLs and find the same track on other services."""
 
 import re
+import time
+import unicodedata
+from threading import Lock, Thread
 from urllib.parse import parse_qs, urlparse
 
 import requests
+
+from . import tidal
+from .amazon import AmazonDownloader
+from .applemusic import AppleMusicDownloader
+from .deezer import DeezerClient, DeezerDownloader
+from .qobuz import QobuzDownloader
+from .search import SpotifySearchClient, classify_search_error
+from .spotify import SpotifyDownloader
+from .youtube import YouTubeDownloader
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -13,8 +25,37 @@ UA = (
 
 AMAZON_ALBUM_TRACK = re.compile(r"/albums/[A-Z0-9]{10}/(B[0-9A-Z]{9})")
 AMAZON_TRACK = re.compile(r"/tracks/(B[0-9A-Z]{9})")
-TIDAL_TRACK = re.compile(r"tidal\.com.*?/track/(\d+)")
-DEEZER_TRACK = re.compile(r"deezer\.com.*?/track/(\d+)")
+
+SEARCH_LIMIT = 10  # seconds for all searches together
+SPOTIFY_PAUSE = 300  # seconds without Spotify after a timeout
+
+# Credits that one service writes in the title and another does not.
+TITLE_CREDITS = re.compile(
+    r"[(\[]\s*(?:feat\b|ft\b|featuring\b|with\b)[^)\]]*[)\]]"
+    r"|\s-\s+(?:feat\b|ft\b|featuring\b)(?:(?!\s-\s)[^()\[\]])*(?=\s-\s|$)", re.I)
+# Only with a quoted film name: "(From The Basement)" is another recording.
+TITLE_FILM = re.compile(
+    r'[(\[]\s*from\b[^"\u201c\u201d)\]]*["\u201c][^"\u201c\u201d]*["\u201d][^)\]]*[)\]]'
+    r'|\s-\s+from\b[^"\u201c\u201d]*["\u201c][^"\u201c\u201d]*["\u201d]\s*$', re.I)
+REMASTER = re.compile(
+    r"[(\[]\s*(?:\d{4}\s+)?remaster(?:ed)?(?:\s+version)?(?:\s+\d{4})?\s*[)\]]"
+    r"|\s-\s+(?:\d{4}\s+)?remaster(?:ed)?(?:\s+version)?(?:\s+\d{4})?\s*$"
+    r"|\bremaster(?:ed)?\b(?:\s+version\b)?", re.I)
+GUEST_WORD = re.compile(r"^\s*(?:feat|ft|featuring|with)\b\.?", re.I)
+ARTIST_SPLIT = re.compile(r"[,;&/\u3001]|\b(?:feat|ft|featuring|with|vs)\b\.?", re.I)
+LANGUAGE_WORDS = set(
+    "hindi tamil telugu kannada malayalam punjabi bengali marathi gujarati urdu english spanish "
+    "french german italian portuguese japanese korean chinese mandarin arabic turkish russian".split())
+VERSION_WORDS = {
+    "live", "remix", "acoustic", "karaoke", "instrumental", "cover",
+    "sped", "slowed", "lofi", "edit", "version",
+} | LANGUAGE_WORDS
+URL_KEYS = {
+    "tidal": "tidal_url", "amazon": "amazon_url", "deezer": "deezer_url",
+    "spotify": "spotify_url", "youtube": "youtube_url",
+    "soundcloud": "soundcloud_url", "apple_music": "apple_url",
+}
+TRACK_FIELDS = ("title", "artist", "album", "cover_url", "duration_ms", "isrc", "year")
 
 # Patterns for recognized music platform URLs
 MUSIC_URL_PATTERNS = [
@@ -29,7 +70,7 @@ MUSIC_URL_PATTERNS = [
     re.compile(r"music\.youtube\.com/playlist"),
     re.compile(r"music\.youtube\.com/browse/"),
     re.compile(r"soundcloud\.com/"),
-    re.compile(r"qobuz\.com/.+?/(album|track)/"),
+    re.compile(r"qobuz\.com/(?:.+?/)?(album|track)/"),
     re.compile(r"(pandora\.com|www\.pandora\.com)/"),
     re.compile(r"(?:monochrome\.tf|eu-central\.monochrome\.tf|us-west\.monochrome\.tf)"),
     re.compile(r"(?:slsknet\.org|slskd\.net)"),
@@ -82,7 +123,7 @@ def parse_music_url(url: str) -> dict:
         if m:
             return {"platform": "deezer", "type": m.group(1), "id": m.group(2)}
     if "qobuz.com" in url:
-        m = re.search(r"qobuz\.com.*?/(album|track)/[\w-]+/([\w]+)", url)
+        m = re.search(r"qobuz\.com.*?/(album|track)/(?:[\w-]+/)?(\w+)", url)
         if m:
             return {"platform": "qobuz", "type": m.group(1), "id": m.group(2)}
     if "youtube.com" in url or "youtu.be" in url:
@@ -128,232 +169,355 @@ def parse_music_url(url: str) -> dict:
         return {"platform": "monochrome", "type": "track", "id": url}
     if "slsknet.org" in url or "slskd.net" in url:
         return {"platform": "slsknet", "type": "track", "id": url}
-    # Generic — let song.link try to resolve it
+    # Generic
     return {"platform": "unknown", "type": "unknown", "id": ""}
 
 
+def _normalize(text: str) -> str:
+    """Lower case, without accents and punctuation. All scripts stay."""
+    text = unicodedata.normalize("NFKD", (text or "").casefold())
+    text = text.replace("&", " and ").replace("+", " and ")
+    text = re.sub(r"\bpt\b\.?\s*(?=\d)", "part ", text)
+    text = re.sub(r"\.(?=\d)", " ", text)  # "1.5" is not "15"
+    out, base = [], ""
+    for char in text:
+        category = unicodedata.category(char)
+        if category[0] != "M":
+            base = char
+        # Only accents of Latin letters: other marks are part of the letter or the word.
+        elif "\u0300" <= char <= "\u036f" and unicodedata.name(base, "").startswith("LATIN"):
+            continue
+        if char in "'\u2019." or category == "Cf":
+            continue
+        out.append(char if category[0] in "LMN" else " ")
+    words = " ".join("".join(out).split())
+    return re.sub(r"\blo fi\b", "lofi", unicodedata.normalize("NFC", words))
+
+
+def _clean_title(title: str) -> str:
+    return REMASTER.sub(" ", TITLE_CREDITS.sub(" ", TITLE_FILM.sub(" ", title or "")))
+
+
+def _versions(title: str) -> set:
+    words = _normalize(REMASTER.sub(" ", TITLE_FILM.sub(" ", title or ""))).split()
+    # A film name can name the language: From "Pushpa (Tamil)".
+    return VERSION_WORDS.intersection(words) | _languages(title)
+
+
+def _languages(text: str) -> set:
+    return LANGUAGE_WORDS.intersection(_normalize(text).split())
+
+
+def _names(artist: str) -> set:
+    names = set()
+    for part in ARTIST_SPLIT.split((artist or "").removesuffix(" - Topic")):
+        names.update(name.removeprefix("the ") for name in _normalize(part).split(" and "))
+    return names - {""}
+
+
+def _same_name(one: str, other: str) -> bool:
+    # The services write Indian names differently: "Kaala Bhairava", "Kala Bhairava".
+    one, other = (re.sub(r"(\D)\1+", r"\1", name.replace(" ", "")) for name in (one, other))
+    return one == other
+
+
+def _covered(names: set, others: set) -> bool:
+    return all(any(_same_name(name, other) for other in others) for name in names)
+
+
+def _guests(title: str) -> set:
+    """Names in the "(feat. X)", "[with X]" and "- feat. X" credits of a title."""
+    names = set()
+    for credit in TITLE_CREDITS.finditer(title or ""):
+        names |= _names(GUEST_WORD.sub("", credit.group().strip().strip("()[]-")))
+    return names
+
+
+def _guests_agree(track: dict, row: dict) -> bool:
+    """A named guest must be on the other side too, or it is another recording."""
+    for one, other in ((track, row), (row, track)):
+        guests = _guests(one.get("title", ""))
+        others = _guests(other.get("title", "")) | _names(other.get("artist", ""))
+        if guests and not any(_same_name(guest, name) for guest in guests for name in others):
+            return False
+    return True
+
+
+def _artists_fit(one: dict, other: dict) -> bool:
+    """All artists of one side are on the other side. One common composer is not enough."""
+    first, second = _names(one.get("artist", "")), _names(other.get("artist", ""))
+    return bool(first and second) and (_covered(first, second) or _covered(second, first))
+
+
+def _artists_agree(track: dict, row: dict) -> bool:
+    """A side may leave artists out only when something else shows the same recording."""
+    if not _artists_fit(track, row):
+        return False
+    first, second = _names(track.get("artist", "")), _names(row.get("artist", ""))
+    smaller, larger = (first, second) if _covered(first, second) else (second, first)
+    missing = {name for name in larger if not _covered({name}, smaller)}
+    album = _normalize(track.get("album", ""))
+    return (
+        not missing or len(smaller) >= 2
+        or bool(album and album == _normalize(row.get("album", "")))
+        or _covered(missing, _guests(track.get("title", "")) | _guests(row.get("title", "")))
+    )
+
+
+def _isrc(value: str) -> str:
+    return (value or "").replace("-", "").strip().upper()
+
+
+def _same_isrc(track: dict, row: dict) -> bool:
+    return bool(_isrc(track.get("isrc"))) and _isrc(track.get("isrc")) == _isrc(row.get("isrc"))
+
+
+def _same_track(track: dict, row: dict) -> bool:
+    if _same_isrc(track, row):
+        return True
+    length, other = track.get("duration_ms") or 0, row.get("duration_ms") or 0
+    title = _normalize(_clean_title(track.get("title", "")))
+    albums = track.get("album"), row.get("album")
+    # "Russian Roulette" is a title, not a language version.
+    in_title = _languages(track.get("title", "")) | _languages(row.get("title", ""))
+    return bool(
+        length and other and abs(length - other) <= 3000
+        and title and title == _normalize(_clean_title(row.get("title", "")))
+        and _versions(track.get("title", "")) == _versions(row.get("title", ""))
+        and (not all(albums) or _languages(albums[0]) - in_title == _languages(albums[1]) - in_title)
+        and _artists_agree(track, row)
+        and _guests_agree(track, row)
+    )
+
+
+def _best_match(track: dict, rows: list) -> dict:
+    matches = [row for row in rows if row.get("url") and _same_track(track, row)]
+    exact = [row for row in matches if _same_isrc(track, row)]
+    matches = exact or matches
+    album = _normalize(track.get("album", ""))
+    same_album = [row for row in matches if album and _normalize(row.get("album", "")) == album]
+    matches = same_album or matches
+    # Other singers for the same title and length: the right recording is not known.
+    if not exact and not all(_artists_fit(a, b) for a in matches for b in matches):
+        return {}
+    return (matches or [{}])[0]
+
+
 class SongLinkClient:
-    """Resolve any music URL to cross-platform links and ISRC."""
+    """Read a track from the pasted link and find it on other services.
+
+    The matching is done here: the public SongLink API is closed.
+    """
+
+    # One Spotify login for all clients and threads. The client is not thread-safe.
+    _spotify_search = None
+    _spotify_lock = Lock()
+    _spotify_skip_until = 0.0
 
     def __init__(self):
-        from .proxy_config import configure_session_proxy
-        self.session = requests.Session()
-        self.session.headers["User-Agent"] = UA
-        configure_session_proxy(self.session)
+        self.amazon = AmazonDownloader()
+        self.apple = AppleMusicDownloader()
+        self.deezer = DeezerDownloader()
+        self.deezer_search = DeezerClient()
+        self.qobuz = QobuzDownloader()
+        self.spotify = SpotifyDownloader()
+        self.youtube = YouTubeDownloader()
 
-    def resolve_url(self, url: str, region: str = "") -> dict:
-        """Resolve any music platform URL to all available platform links."""
-        return self._resolve_by_url(url, region)
+    def get_all_urls(self, url: str, track: dict | None = None) -> dict:
+        """Links and track data for a download. Pass the known track data.
 
-    def get_all_urls(self, url: str, region: str = "") -> dict:
-        """Get Tidal/Amazon/YouTube/Spotify/ISRC from any music URL."""
-        links = self._resolve_by_url(url, region)
-        entities = links.get("entitiesByUniqueId", {})
-        song_title = ""
-        song_artist = ""
-        song_album = ""
-        for entity in entities.values():
-            if entity.get("isrc") or entity.get("title"):
-                song_title = entity.get("title", "")
-                song_artist = entity.get("artistName", "")
-                song_album = entity.get("albumName", "")
-                break
+        "complete" is False when a lookup failed, so the answer must not be cached.
+        """
+        data, _, error, failed = self._resolve(url, track or {}, apple=False)
+        data["complete"] = not (error or failed)
+        return data
 
-        misresolved = self._is_misresolved_as_album(url, links)
-        if misresolved:
-            # SongLink returned album-level data for a track URL.
-            # Correct the Amazon URL and clear all album-level links / metadata.
-            amazon_url = self._norm_amazon(url) if self._amazon_track_asin_from_url(url) else ""
-            return {
-                "tidal_url": "",
-                "amazon_url": amazon_url,
-                "deezer_url": "",
-                "youtube_url": links.get("youtube_url", ""),
-                "spotify_url": links.get("spotify_url", ""),
-                "soundcloud_url": links.get("soundcloud_url", ""),
-                "isrc": "",
-                "title": "",
-                "artist": "",
-                "album": "",
-            }
-
-        return {
-            "tidal_url": links.get("tidal_url", ""),
-            "amazon_url": self._norm_amazon(links.get("amazon_url", "")),
-            "deezer_url": links.get("deezer_url", ""),
-            "youtube_url": links.get("youtube_url", ""),
-            "spotify_url": links.get("spotify_url", ""),
-            "soundcloud_url": links.get("soundcloud_url", ""),
-            "isrc": links.get("isrc", ""),
-            "title": song_title,
-            "artist": song_artist,
-            "album": song_album,
-        }
-
-    def check_availability(self, url: str, original_url: str = "") -> dict:
+    def check_availability(self, url: str) -> dict:
         """Check which platforms have this track."""
-        _check_url = original_url or url
-        links = self._resolve_by_url(url, "")
-        entities_by_id = links.get("entitiesByUniqueId", {})
+        data, parsed, error, _ = self._resolve(url, {}, apple=True)
+        is_track = parsed["type"] in ("track", "song")
+        for key in URL_KEYS.values():
+            data[key.removesuffix("_url")] = bool(data[key])
+        # The downloader finds a YouTube song itself, by title and artist.
+        data["youtube"] = data["youtube"] or bool(is_track and data["title"] and data["artist"])
+        # A Qobuz download needs the ISRC.
+        data["qobuz"] = bool(is_track and parsed["platform"] == "qobuz" and data["isrc"])
+        if error:
+            data["metadata_error"] = error
+        return data
 
-        # Ensure the original platform URL is always preserved even when
-        # SongLink fails (e.g. rate-limited) — the URL itself is still valid.
-        parsed = parse_music_url(_check_url)
-        _platform_key_map = {
-            "tidal": "tidal_url", "amazon": "amazon_url",
-            "deezer": "deezer_url", "spotify": "spotify_url",
-            "youtube": "youtube_url", "soundcloud": "soundcloud_url",
-            "apple_music": "apple_url",
-        }
-        pk = _platform_key_map.get(parsed.get("platform", ""))
-        if pk and parsed.get("type") in ("track", "album", "song") and not links.get(pk):
-            links[pk] = _check_url
+    def _resolve(self, url: str, known: dict, apple: bool) -> tuple:
+        parsed = parse_music_url(url)
+        platform, kind = parsed["platform"], parsed["type"]
+        is_track = kind in ("track", "song")
+        track = {key: value for key, value in known.items() if value}
+        error = ""
+        # Amazon gives no length and no ISRC, so another read adds nothing.
+        # A Tidal page gives the exact ISRC, so read it when that is missing.
+        complete = track.get("title") and track.get("artist") and (
+            track.get("isrc") or platform == "amazon"
+            or (track.get("duration_ms") and platform != "tidal"))
+        # A download does not call iTunes (about 20 requests per minute).
+        if is_track and not complete and (apple or platform != "apple_music"):
+            try:
+                for key, value in self._read_source(url, parsed).items():
+                    if value and not track.get(key):
+                        track[key] = value
+            except Exception as e:
+                error = classify_search_error(e)[1]  # str(e) can hold the request URL
+                print(f"[Links] {platform} lookup failed: {error}")
 
-        misresolved = self._is_misresolved_as_album(_check_url, links)
-        if misresolved:
-            # SongLink resolved a track URL to album-level data.
-            # Return only the corrected Amazon track URL; clear all album-level links.
-            amazon = self._norm_amazon(_check_url) if self._amazon_track_asin_from_url(_check_url) else ""
-            youtube = links.get("youtube_url", "")
-            spotify = links.get("spotify_url", "")
+        links = dict.fromkeys(URL_KEYS.values(), "")
+        key = URL_KEYS.get(platform)
+        if key and kind in ("track", "song", "album", "playlist"):
+            links[key] = self._norm_amazon(url) if platform == "amazon" else url
+        isrc = track["isrc"] = _isrc(track.get("isrc"))
+        failed = False
+        if is_track:
+            searches = self._searches(platform, track, apple)
+            results = self._search_all(searches)
+            failed = len(results) < len(searches)
+            for name, row in results.items():
+                if row.get("url"):
+                    links[f"{name}_url"] = row["url"]
+                    isrc = isrc or _isrc(row.get("isrc"))
+
+        data = {field: track.get(field, "") for field in TRACK_FIELDS}
+        data.update(links, isrc=isrc, duration_ms=track.get("duration_ms", 0))
+        return data, parsed, error, failed
+
+    def _read_source(self, url: str, parsed: dict) -> dict:
+        platform, item_id = parsed["platform"], parsed["id"]
+        if platform in ("youtube", "soundcloud"):
+            return self.youtube.fetch_track_metadata(url)
+        if platform == "spotify":
+            return self.spotify.fetch_track_metadata(url)
+        if platform == "amazon":
+            return self.amazon.fetch_track_metadata(url)
+        if platform == "tidal":
+            return tidal.fetch_track_metadata(item_id)
+        if platform == "deezer":
+            track = self.deezer.fetch_track(int(item_id))
+            row = DeezerClient.track_row(track)
+            row["year"] = (track.get("release_date") or "")[:4]
+            return {field: row[field] for field in TRACK_FIELDS}
+        if platform == "apple_music":
+            track = self.apple.lookup_track(int(item_id))
             return {
-                "tidal": False, "amazon": bool(amazon),
-                "qobuz": False, "deezer": False,
-                "youtube": bool(youtube), "spotify": bool(spotify),
-                "apple": False, "soundcloud": False,
-                "tidal_url": "", "amazon_url": amazon,
-                "deezer_url": "", "youtube_url": youtube,
-                "spotify_url": spotify,
-                "apple_url": "", "soundcloud_url": "",
-                "isrc": "",
-                "title": "", "artist": "", "album": "",
-                "entitiesByUniqueId": entities_by_id,
+                "title": track.get("trackName", ""),
+                "artist": track.get("artistName", ""),
+                "album": track.get("collectionName", ""),
+                "cover_url": track.get("artworkUrl100", "").replace("100x100", "600x600"),
+                "duration_ms": track.get("trackTimeMillis", 0),
+                "year": str(track.get("releaseDate", ""))[:4],
             }
-
-        tidal = links.get("tidal_url", "")
-        amazon = self._norm_amazon(links.get("amazon_url", ""))
-        deezer = links.get("deezer_url", "")
-        youtube = links.get("youtube_url", "")
-        spotify = links.get("spotify_url", "")
-        apple = links.get("apple_url", "")
-        soundcloud = links.get("soundcloud_url", "")
-        isrc = links.get("isrc", "")
-        qobuz = self._check_qobuz(isrc) if isrc else False
-        song_title = ""
-        song_artist = ""
-        song_album = ""
-        for entity in entities_by_id.values():
-            if entity.get("isrc") or entity.get("title"):
-                song_title = entity.get("title", "")
-                song_artist = entity.get("artistName", "")
-                song_album = entity.get("albumName", "")
-                break
-
-        # Try to get ISRC from Deezer if not found
-        if not isrc and deezer:
-            isrc = self._get_deezer_isrc(deezer)
-            if isrc:
-                qobuz = self._check_qobuz(isrc)
-
-        return {
-            "tidal": bool(tidal), "amazon": bool(amazon),
-            "qobuz": qobuz, "deezer": bool(deezer),
-            "youtube": bool(youtube), "spotify": bool(spotify),
-            "apple": bool(apple), "soundcloud": bool(soundcloud),
-            "tidal_url": tidal, "amazon_url": amazon,
-            "deezer_url": deezer, "youtube_url": youtube,
-            "spotify_url": spotify,
-            "apple_url": apple, "soundcloud_url": soundcloud,
-            "isrc": isrc,
-            "title": song_title, "artist": song_artist, "album": song_album,
-            "entitiesByUniqueId": entities_by_id,
-        }
-
-    def get_isrc(self, url: str) -> str:
-        """Get ISRC from any music URL."""
-        links = self._resolve_by_url(url, "")
-        isrc = links.get("isrc", "")
-        if not isrc:
-            deezer = links.get("deezer_url", "")
-            if deezer:
-                isrc = self._get_deezer_isrc(deezer)
-        return isrc
-
-    def _resolve_by_url(self, url: str, region: str) -> dict:
-        """Resolve via song.link API using any music URL."""
-        result = {"tidal_url": "", "amazon_url": "", "deezer_url": "", "isrc": "", "entitiesByUniqueId": {}}
-        api = (
-            f"https://api.song.link/v1-alpha.1/links"
-            f"?url={requests.utils.quote(url, safe='')}"
-        )
-        if region:
-            api += f"&userCountry={region}"
-        try:
-            resp = self.session.get(api, timeout=30)
-            if resp.status_code == 200:
-                data = resp.json()
-                lbp = data.get("linksByPlatform", {})
-                result["tidal_url"] = lbp.get("tidal", {}).get("url", "")
-                result["amazon_url"] = lbp.get("amazonMusic", {}).get("url", "")
-                result["deezer_url"] = lbp.get("deezer", {}).get("url", "")
-                result["spotify_url"] = lbp.get("spotify", {}).get("url", "")
-                result["qobuz_url"] = lbp.get("qobuz", {}).get("url", "")
-                result["youtube_url"] = lbp.get("youtubeMusic", {}).get("url", "")
-                result["apple_url"] = lbp.get("appleMusic", {}).get("url", "")
-                result["soundcloud_url"] = lbp.get("soundcloud", {}).get("url", "")
-                result["entitiesByUniqueId"] = data.get("entitiesByUniqueId", {})
-                for entity in result["entitiesByUniqueId"].values():
-                    if entity.get("isrc"):
-                        result["isrc"] = entity["isrc"]
-                        break
-            elif resp.status_code == 429:
-                print("[SongLink] Rate limited, trying fallback...")
-        except Exception as e:
-            print(f"[SongLink] Error: {e}")
-        return result
-
-    def _check_qobuz(self, isrc: str) -> bool:
-        # Qobuz search API now requires user authentication (app_id alone
-        # is no longer sufficient) and all known download proxies are also
-        # down.  Return False until the upstream situation changes.
-        return False
-
-    def _get_deezer_isrc(self, deezer_url: str) -> str:
-        """Get ISRC from a Deezer track URL."""
-        m = DEEZER_TRACK.search(deezer_url)
-        if not m:
-            return ""
-        try:
-            r = self.session.get(
-                f"https://api.deezer.com/track/{m.group(1)}", timeout=10
+        if platform == "qobuz":
+            resp = self.qobuz.session.get(
+                f"{self.qobuz.API_BASE}/track/get",
+                params={"track_id": item_id, "app_id": self.qobuz.APP_ID},
+                timeout=20,
             )
-            if r.status_code == 200:
-                isrc = r.json().get("isrc", "")
-                return isrc.upper().strip() if isrc else ""
-        except Exception:
-            pass
-        return ""
+            resp.raise_for_status()
+            track = resp.json()
+            album = track.get("album") or {}
+            return {
+                "title": track.get("title", ""),
+                "artist": (track.get("performer") or {}).get("name", ""),
+                "album": album.get("title", ""),
+                "cover_url": (album.get("image") or {}).get("large", ""),
+                "duration_ms": int((track.get("duration", 0) or 0) * 1000),
+                "isrc": track.get("isrc", ""),
+                "year": (album.get("release_date_original") or "")[:4],
+            }
+        return {}
+
+    def _searches(self, platform: str, track: dict, apple: bool) -> dict:
+        isrc = track.get("isrc", "")
+        title, artist = track.get("title", ""), track.get("artist", "")
+        query = f"{_clean_title(title)} {ARTIST_SPLIT.split(artist)[0]}".strip()
+        # Without a length, only an equal ISRC can match.
+        by_text = bool(title and artist and track.get("duration_ms"))
+        searches = {}
+
+        def deezer():
+            if isrc:
+                try:
+                    return DeezerClient.track_row(self.deezer.fetch_track(f"isrc:{isrc}"))
+                except ValueError as e:
+                    if isinstance(e, requests.RequestException):
+                        raise
+                    # Deezer does not know this ISRC.
+            if not by_text:
+                return {}
+            try:
+                rows = self.deezer_search.search_tracks(query)
+            except ValueError as e:
+                # Deezer is closed in some regions. All other errors can pass.
+                if not str(e).startswith("Deezer sent no rows"):
+                    raise
+                return {}
+            return _best_match(track, rows)
+
+        if platform != "deezer" and (isrc or by_text):
+            searches["deezer"] = deezer
+        if by_text and platform != "spotify":
+            searches["spotify"] = lambda: _best_match(track, self._search_spotify(query))
+        if by_text and apple and platform != "apple_music":
+            searches["apple"] = lambda: _best_match(track, [{
+                "title": row.get("trackName", ""),
+                "artist": row.get("artistName", ""),
+                "album": row.get("collectionName", ""),
+                "duration_ms": row.get("trackTimeMillis", 0),
+                "url": row.get("trackViewUrl", ""),
+            } for row in self.apple.search_track(query, limit=25)])
+        return searches
 
     @staticmethod
-    def _is_misresolved_as_album(url: str, links: dict) -> bool:
-        """Return True when a track URL was misresolved to album-level entities.
+    def _search_all(searches: dict) -> dict:
+        results = {}
 
-        song.link sometimes maps an Amazon/Tidal/Deezer track URL to the parent
-        album rather than the individual track, resulting in all entities having
-        type 'album' and no ISRC being found.
-        """
-        input_is_track = bool(
-            AMAZON_TRACK.search(url)
-            or SongLinkClient._amazon_track_asin_from_url(url)
-            or TIDAL_TRACK.search(url)
-            or DEEZER_TRACK.search(url)
-        )
-        if not input_is_track:
-            return False
-        if links.get("isrc"):
-            return False
-        entities = links.get("entitiesByUniqueId", {})
-        return bool(entities) and all(e.get("type") == "album" for e in entities.values())
+        def run(name, search):
+            try:
+                results[name] = search()
+            except Exception as e:
+                print(f"[Links] {name} search failed: {classify_search_error(e)[1]}")
+
+        # Daemon threads, not an executor: it refuses work while Python finishes the downloads.
+        threads = [Thread(target=run, args=item, daemon=True) for item in searches.items()]
+        for thread in threads:
+            thread.start()
+        deadline = time.monotonic() + SEARCH_LIMIT
+        for thread in threads:
+            thread.join(max(0, deadline - time.monotonic()))
+        return dict(results)
+
+    @staticmethod
+    def _search_spotify(query: str) -> list:
+        cls = SongLinkClient
+        if not cls._spotify_lock.acquire(timeout=SEARCH_LIMIT):
+            raise requests.Timeout("Spotify is busy")
+        try:
+            if time.monotonic() < cls._spotify_skip_until:
+                raise requests.Timeout("Spotify is paused after a timeout")
+            fresh = cls._spotify_search is None
+            if fresh:
+                cls._spotify_search = SpotifySearchClient(timeout=SEARCH_LIMIT)
+            try:
+                try:
+                    return cls._spotify_search.search_tracks(query, limit=25)
+                except requests.HTTPError as e:
+                    # The anonymous login expires.
+                    if fresh or e.response is None or e.response.status_code != 401:
+                        raise
+                    cls._spotify_search = SpotifySearchClient(timeout=SEARCH_LIMIT)
+                    return cls._spotify_search.search_tracks(query, limit=25)
+            except requests.RequestException as e:
+                # A skip itself does not come here, so the pause is not made longer.
+                if classify_search_error(e)[1] == "timeout":
+                    cls._spotify_skip_until = time.monotonic() + SPOTIFY_PAUSE
+                raise
+        finally:
+            cls._spotify_lock.release()
 
     @staticmethod
     def _amazon_track_asin_from_url(url: str) -> str:

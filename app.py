@@ -37,7 +37,7 @@ from backend.musicbrainz import MusicBrainzClient
 from backend.youtube import YouTubeDownloader
 from backend.proxy_config import disable_unreachable_local_proxies
 from backend.upstream_proxy_registry import refresh_registry, REGISTRY_SOURCE_REPO
-from backend import analysis, resample, filemanager, history
+from backend import analysis, resample, filemanager, history, tidal
 
 # If shell proxy variables point to an unavailable localhost proxy,
 # clear them so requests can use direct connections.
@@ -241,12 +241,6 @@ def reject_cross_origin_writes():
     return None
 
 
-TIDAL_ALBUM_ERROR = (
-    "Tidal albums cannot be opened, because SongLink closed its public API. "
-    "Use the same album from another source."
-)
-
-
 def _deezer_json(url: str, **kwargs) -> dict:
     response = http_requests.get(url, **kwargs)
     response.raise_for_status()
@@ -303,48 +297,7 @@ def resolve_url():
         return jsonify({"error": "Not a recognized music URL"}), 400
     try:
         parsed = parse_music_url(url)
-        links = songlink_client.check_availability(url, original_url=url)
-        metadata = {}
-        try:
-            platform = parsed.get("platform")
-            if platform in ("youtube", "soundcloud"):
-                metadata = download_manager.youtube.fetch_track_metadata(url)
-            elif platform == "spotify":
-                metadata = download_manager.spotify.fetch_track_metadata(url)
-            elif platform == "amazon":
-                metadata = download_manager.amazon.fetch_track_metadata(url)
-            elif platform == "deezer" and parsed.get("type") == "track":
-                track = download_manager.deezer.fetch_track(
-                    download_manager.deezer.extract_track_id(url)
-                )
-                artist_data = track.get("artist") or {}
-                album_data = track.get("album") or {}
-                metadata = {
-                    "title": track.get("title", ""),
-                    "artist": artist_data.get("name", "") if isinstance(artist_data, dict) else "",
-                    "album": album_data.get("title", "") if isinstance(album_data, dict) else "",
-                    "cover_url": (
-                        album_data.get("cover_xl") or album_data.get("cover_big")
-                        or album_data.get("cover_medium") or ""
-                    ) if isinstance(album_data, dict) else "",
-                    "duration_ms": int(track.get("duration", 0) or 0) * 1000,
-                }
-            elif platform == "apple_music" and parsed.get("type") == "song":
-                track = download_manager.applemusic.lookup_track(int(parsed["id"]))
-                metadata = {
-                    "title": track.get("trackName", ""),
-                    "artist": track.get("artistName", ""),
-                    "album": track.get("collectionName", ""),
-                    "cover_url": track.get("artworkUrl100", "").replace("100x100", "600x600"),
-                    "duration_ms": track.get("trackTimeMillis", 0),
-                    "year": str(track.get("releaseDate", ""))[:4],
-                }
-        except Exception as e:
-            app.logger.warning("Metadata lookup failed for %s: %s", url, e)
-            links["metadata_error"] = str(e)
-        for field in ("title", "artist", "album", "cover_url", "duration_ms", "year"):
-            if metadata.get(field) and not links.get(field):
-                links[field] = metadata[field]
+        links = songlink_client.check_availability(url)
         links["parsed"] = parsed
         # Save to fetch history
         try:
@@ -411,7 +364,7 @@ def resolve_album():
         elif platform == "deezer":
             tracks = [{k: v for k, v in t.items() if k != "id"} for t in _deezer_album_tracks(album_id)]
         elif platform == "tidal" and parsed.get("type") == "album":
-            return jsonify({"error": TIDAL_ALBUM_ERROR}), 400
+            tracks = tidal.fetch_album_tracks(album_id)
         elif platform == "amazon":
             from backend.amazon import AmazonDownloader
             tracks = AmazonDownloader().expand_album(url)
@@ -949,11 +902,9 @@ def search_expand():
     if not item_id:
         return jsonify({"error": "id required"}), 400
 
-    album_sources = {"qobuz", "itunes", "spotify", "amazon", "youtube", "deezer"}
+    album_sources = {"qobuz", "itunes", "spotify", "amazon", "youtube", "deezer", "tidal"}
     artist_sources = {"qobuz", "itunes"}
 
-    if kind == "album" and source == "tidal":
-        return jsonify({"error": TIDAL_ALBUM_ERROR}), 400
     if kind == "album" and source not in album_sources:
         return jsonify({"error": f"source must be one of: {', '.join(sorted(album_sources))}"}), 400
     if kind == "artist" and source not in artist_sources:
@@ -982,6 +933,9 @@ def search_expand():
 
         if kind == "album" and source == "deezer":
             return jsonify({"kind": kind, "source": source, "items": _deezer_album_tracks(item_id)})
+
+        if kind == "album" and source == "tidal":
+            return jsonify({"kind": kind, "source": source, "items": tidal.fetch_album_tracks(item_id)})
 
         if source == "qobuz":
             from backend.qobuz import QobuzDownloader
@@ -1118,7 +1072,7 @@ def availability():
     if not url:
         return jsonify({"error": "URL required"}), 400
     try:
-        data = songlink_client.check_availability(url, original_url=url)
+        data = songlink_client.check_availability(url)
         return jsonify(data)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1346,6 +1300,7 @@ def download_album():
             if not tracks:
                 return jsonify({"error": "No tracks found for this Amazon album"}), 404
 
+            total_discs = max(int(t.get("disc_number", 0) or 1) for t in tracks)
             for idx, t in enumerate(tracks):
                 task_id = download_manager.add_track(
                     url=t.get("url", ""),
@@ -1358,7 +1313,7 @@ def download_album():
                     track_number=int(t.get("track_number", 0) or 0),
                     total_tracks=int(t.get("total_tracks", 0) or 0),
                     disc_number=int(t.get("disc_number", 0) or 1),
-                    total_discs=1,
+                    total_discs=total_discs,
                     year=str(t.get("year", ""))[:4],
                     batch_id=batch_id,
                     batch_seq=idx,
@@ -1397,14 +1352,12 @@ def download_album():
         except Exception as e:
             return jsonify({"error": f"YouTube album fetch failed: {str(e)}"}), 500
 
-    if source == "tidal":
-        return jsonify({"error": TIDAL_ALBUM_ERROR}), 400
-
-    if source == "deezer":
+    if source in ("deezer", "tidal"):
+        name = source.title()
         try:
-            tracks = _deezer_album_tracks(album_id)
+            tracks = tidal.fetch_album_tracks(album_id) if source == "tidal" else _deezer_album_tracks(album_id)
             if not tracks:
-                return jsonify({"error": "No tracks found for this Deezer album"}), 404
+                return jsonify({"error": f"No tracks found for this {name} album"}), 404
 
             total_discs = max(t["disc_number"] for t in tracks)
             for idx, t in enumerate(tracks):
@@ -1427,7 +1380,7 @@ def download_album():
                 task_ids.append(task_id)
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
         except Exception as e:
-            return jsonify({"error": f"Deezer album fetch failed: {str(e)}"}), 500
+            return jsonify({"error": f"{name} album fetch failed: {str(e)}"}), 500
 
     return jsonify({"error": f"Album download not supported for source: {source}"}), 400
 

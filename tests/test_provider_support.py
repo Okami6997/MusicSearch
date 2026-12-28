@@ -174,12 +174,7 @@ class ProviderSupportTests(unittest.TestCase):
         client = app_module.app.test_client()
         with (
             patch.object(
-                app_module.songlink_client,
-                "check_availability",
-                return_value={"title": "", "artist": "", "album": ""},
-            ),
-            patch.object(
-                app_module.download_manager.youtube,
+                app_module.songlink_client.youtube,
                 "fetch_track_metadata",
                 return_value={
                     "title": "Resolved Title",
@@ -190,6 +185,7 @@ class ProviderSupportTests(unittest.TestCase):
                     "year": "2024",
                 },
             ),
+            patch.object(app_module.songlink_client, "_search_all", return_value={}),
             patch.object(app_module.history, "add_fetch"),
         ):
             response = client.get(

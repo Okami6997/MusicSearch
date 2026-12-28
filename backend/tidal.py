@@ -2,9 +2,11 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import html
 import json
 import os
 import random
+import re
 import subprocess
 import time
 from typing import Optional
@@ -165,6 +167,119 @@ class TidalSearchClient:
     def get_last_albums(self) -> list[dict]:
         """Return albums extracted from the previous search_tracks call."""
         return getattr(self, "_last_albums", [])
+
+def _get_page(url: str) -> str:
+    from .proxy_config import configure_session_proxy
+    session = requests.Session()
+    session.headers["User-Agent"] = TidalSearchClient.UA
+    configure_session_proxy(session)
+    resp = session.get(url, timeout=15)
+    resp.raise_for_status()
+    resp.encoding = "utf-8"
+    return resp.text
+
+
+def fetch_album_tracks(album_id: str) -> list[dict]:
+    """Return the tracks of an album from its public embed page."""
+    if not re.fullmatch(r"\d+", str(album_id)):
+        raise ValueError(f"Invalid Tidal album id: {album_id}")
+    page = _get_page(f"https://embed.tidal.com/albums/{album_id}")
+    found = re.search(r"window\.tidalMediaSessionMetadata\s*=\s*", page)
+    if not found:
+        raise ValueError("Tidal album page has no track data")
+    try:
+        meta = json.JSONDecoder().raw_decode(page, found.end())[0]
+    except ValueError:
+        meta = None
+    if not isinstance(meta, dict) or not all(isinstance(v, dict) for v in meta.values()):
+        raise ValueError("Tidal album page has unreadable track data")
+    header = re.search(r'<span class="media-artist" title="Artist: ([^"]*)"', page)
+    album_artist = html.unescape(header.group(1)) if header else ""
+
+    tracks, row_ids = [], []
+    disc, last_index = 1, 0
+    for row in re.split(r"<list-item\s", page)[1:]:
+        row = row.split("</list-item>")[0]
+        attrs = dict(re.findall(r'(product-id|product-type)="([^"]*)"', row.split(">")[0]))
+        track_id = attrs.get("product-id", "")
+        row_ids.append(track_id)
+        is_track = attrs.get("product-type") == "track"
+        index = re.search(r'<span slot="index">\s*(\d+)\s*</span>', row)
+        if not index:
+            if not is_track:
+                continue
+            raise ValueError("Tidal album page has a track row that cannot be read")
+        number = int(index.group(1))
+        # The list shows no disc field: the numbers start again on each disc.
+        if number <= last_index:
+            disc += 1
+        last_index = number
+        # Videos count in the numbering but are not tracks.
+        if not is_track:
+            continue
+        title = re.search(r'<span slot="title">(.*?)</span>', row, re.S)
+        if track_id not in meta or not title or not title.group(1).strip():
+            raise ValueError("Tidal album page has a track row that cannot be read")
+        length = re.search(r'<time slot="duration">\s*([\d:]+)\s*</time>', row)
+        seconds = 0
+        for part in length.group(1).split(":") if length else []:
+            seconds = seconds * 60 + int(part or 0)
+        entry = meta[track_id]
+        artwork = {a.get("sizes"): a.get("src") for a in entry.get("artwork") or []}
+        artist = entry.get("artist") or ""
+        # Guest artists would split one album into many folders. No split on
+        # commas: a name can contain one.
+        if album_artist and artist.startswith(f"{album_artist}, "):
+            artist = album_artist
+        tracks.append({
+            "title": html.unescape(title.group(1)).strip(),
+            "artist": artist,
+            "album": entry.get("album") or "",
+            "cover_url": artwork.get("640x640") or next(iter(artwork.values()), ""),
+            "duration_ms": seconds * 1000,
+            "track_number": number,
+            "disc_number": disc,
+            "year": "",
+            "isrc": "",
+            "url": f"https://tidal.com/track/{track_id}",
+            "source": "tidal",
+        })
+    # A track in the data but not in the list means a partial list.
+    if not tracks or not set(meta) <= set(row_ids) or len(set(row_ids)) != len(row_ids):
+        raise ValueError("Tidal album page: track list and track data do not fit")
+    for track in tracks:
+        track["total_tracks"] = len(tracks)
+    return tracks
+
+
+def fetch_track_metadata(track_id: str) -> dict:
+    """Return the metadata of a track from its public page."""
+    if not re.fullmatch(r"\d+", str(track_id)):
+        raise ValueError(f"Invalid Tidal track id: {track_id}")
+    page = _get_page(f"https://tidal.com/track/{track_id}")
+    for block in re.findall(r'<script type="application/ld\+json">(.*?)</script>', page, re.S):
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and data.get("@type") == "MusicRecording" and data.get("name"):
+            break
+    else:
+        raise ValueError("Tidal track page has no track data")
+    artists = data.get("byArtist") or []
+    if isinstance(artists, dict):
+        artists = [artists]
+    length = re.fullmatch(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?", data.get("duration") or "")
+    hours, minutes, seconds = (int(v or 0) for v in (length.groups() if length else (0, 0, 0)))
+    return {
+        "title": data["name"],
+        "artist": ", ".join(a["name"] for a in artists if a.get("name")),
+        "album": (data.get("inAlbum") or {}).get("name") or "",
+        "cover_url": data.get("image") or "",
+        "duration_ms": (hours * 3600 + minutes * 60 + seconds) * 1000,
+        "isrc": data.get("isrcCode") or "",
+    }
+
 
 class TidalDownloader:
     """Download tracks from Tidal via proxy APIs."""
