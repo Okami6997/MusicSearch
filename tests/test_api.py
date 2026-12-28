@@ -248,6 +248,7 @@ class SearchRouteTests(ApiTestCase):
 
     def search(self, query):
         # The broken executor stops the text search before it reaches any provider.
+        self.manager.deezer.fetch_track.side_effect = ValueError("unknown ISRC")
         with patch.object(QobuzDownloader, "search_by_isrc", return_value={"duration": 1}) as by_isrc, \
                 patch.object(concurrent.futures, "ThreadPoolExecutor", side_effect=RuntimeError("stop")):
             self.send("GET", "/api/search", query_string={"q": query})

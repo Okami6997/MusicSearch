@@ -1,11 +1,21 @@
 """SongsFetch - Flask web application for music search and download."""
 
+import os
+
+# Patch before anything loads ssl or requests, or HTTPS fails with RecursionError.
+os.environ.setdefault("EVENTLET_NO_GREENDNS", "yes")  # same as in Docker
+try:
+    import eventlet
+    eventlet.monkey_patch()
+    _async_mode = "eventlet"
+except Exception:
+    _async_mode = "threading"
+
 import importlib.metadata
 import hmac
 import hashlib
 import json
 import logging
-import os
 import re
 import subprocess
 import time
@@ -32,13 +42,6 @@ from backend import analysis, resample, filemanager, history
 # If shell proxy variables point to an unavailable localhost proxy,
 # clear them so requests can use direct connections.
 disable_unreachable_local_proxies()
-
-try:
-    import eventlet
-    eventlet.monkey_patch()
-    _async_mode = "eventlet"
-except Exception:
-    _async_mode = "threading"
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.urandom(32).hex()
@@ -191,29 +194,26 @@ youtube_client = YouTubeDownloader()
 
 def _youtube_search(q: str, limit: int = 10) -> list[dict]:
     """Search YouTube Music and return tracks in the standard format."""
-    try:
-        yt_results = youtube_client.search_tracks(q, limit=limit)
-        tracks = []
-        for r in yt_results:
-            tracks.append({
-                "id": r.get("id", ""),
-                "title": r.get("title", ""),
-                "artist": r.get("artist", ""),
-                "album": r.get("album", ""),
-                "cover_url": r.get("cover_url", ""),
-                "duration_ms": r.get("duration_ms", 0),
-                "isrc": "",
-                "hires": False,
-                "bit_depth": 0,
-                "sample_rate": 0,
-                "url": r.get("url", ""),
-                "preview_url": "",
-                "source": "youtube",
-                "service": "YouTube Music",
-            })
-        return tracks
-    except Exception:
-        return []
+    yt_results = youtube_client.search_tracks(q, limit=limit)
+    tracks = []
+    for r in yt_results:
+        tracks.append({
+            "id": r.get("id", ""),
+            "title": r.get("title", ""),
+            "artist": r.get("artist", ""),
+            "album": r.get("album", ""),
+            "cover_url": r.get("cover_url", ""),
+            "duration_ms": r.get("duration_ms", 0),
+            "isrc": "",
+            "hires": False,
+            "bit_depth": 0,
+            "sample_rate": 0,
+            "url": r.get("url", ""),
+            "preview_url": "",
+            "source": "youtube",
+            "service": "YouTube Music",
+        })
+    return tracks
 
 
 def _origin_matches_host(origin: str) -> bool:
@@ -470,8 +470,14 @@ def search():
     adv_artist = request.args.get("artist", "").strip()
     adv_album = request.args.get("album", "").strip()
 
-    # If it looks like an ISRC, search by ISRC via Qobuz (fast single-result path)
+    # If it looks like an ISRC, try the single-result lookups. Deezer is much faster than Qobuz.
     if re.fullmatch(r"[A-Za-z]{2}[A-Za-z0-9]{3}[0-9]{7}", q):
+        try:
+            from backend.deezer import DeezerClient
+            track = DeezerClient.track_row(download_manager.deezer.fetch_track(f"isrc:{q.upper()}"))
+            return jsonify({"tracks": [track], "source": "deezer"})
+        except Exception:
+            pass
         try:
             from backend.qobuz import QobuzDownloader
             qobuz = QobuzDownloader()
@@ -493,138 +499,103 @@ def search():
     album_limit = max(1, min(request.args.get("album_limit", 25, type=int), 100))
     external_limit = max(1, min(request.args.get("external_limit", track_limit, type=int), 200))
 
-    # ── Retry helper for transient HTTP failures ─────────────────────────────
-    def _with_retries(func, retries: int = 2, backoff: float = 1.0):
-        """Execute a search function with exponential-backoff retry on transient failures."""
-        last_exc = None
-        for attempt in range(retries + 1):
-            try:
-                return func()
-            except Exception as exc:
-                last_exc = exc
-                # Retry on 429, 5xx; fail immediately on 4xx client errors
-                if hasattr(exc, "response") and exc.response is not None:
-                    status = exc.response.status_code
-                    if status in (429, 500, 502, 503, 504) and attempt < retries:
-                        time.sleep(backoff * (2 ** attempt))
-                        continue
-                    if status in (401, 403, 404):
-                        raise  # don't retry client errors
-                elif attempt < retries:
-                    time.sleep(backoff * (2 ** attempt))
-                    continue
-                raise
-        raise last_exc if last_exc else RuntimeError("Unexpected retry error")
-
     # ── Concurrent search helper ────────────────────────────────────────────
-    def _run_concurrent(q: str, offset: int, fallback: bool = False) -> dict:
+    def _run_concurrent(q: str, offset: int) -> dict:
         """Run all service searches concurrently; emit partial SocketIO events
         as each one completes, then return the final aggregated dict."""
         from concurrent.futures import ThreadPoolExecutor, as_completed
         from backend.qobuz import QobuzDownloader
+        from backend.search import call_with_retries, classify_search_error
 
         # Per-source health status updated as each task completes
         source_status: dict[str, dict] = {}
 
-        def _update_status(label: str, status: str, error: str = "", latency_ms: int = 0):
+        def _run_source(label, fn):
+            t0 = time.monotonic()
+            data, status, error = [], "healthy", ""
+            try:
+                # Tidal is not retried, because the next gateway is already the retry.
+                data = fn() if label == "tidal_tracks" else call_with_retries(fn)
+            except Exception as exc:
+                status, error = classify_search_error(exc)
+            latency_ms = int((time.monotonic() - t0) * 1000)
             source_status[label] = {"status": status, "error": error, "latency_ms": latency_ms}
+            if status != "healthy":
+                logging.getLogger("search").warning("%s failed: status=%s latency_ms=%d", label, status, latency_ms)
+            return data
 
         def _do_qobuz_tracks():
-            import time
-            t0 = time.monotonic()
-            try:
-                qobuz_dl = QobuzDownloader()
-                r = _with_retries(lambda: qobuz_dl.session.get(
-                    "https://www.qobuz.com/api.json/0.2/track/search",
-                    params={"query": q, "limit": track_limit, "offset": offset, "app_id": qobuz_dl.APP_ID},
-                    timeout=15,
-                ))
-                r.raise_for_status()
-                payload = r.json()
-                tracks_obj = payload.get("tracks", {})
-                out = []
-                for t in tracks_obj.get("items", []):
-                    album_data = t.get("album", {})
-                    out.append({
-                        "id": t.get("id"), "title": t.get("title", ""),
-                        "artist": t.get("performer", {}).get("name", ""),
-                        "album": album_data.get("title", ""),
-                        "cover_url": album_data.get("image", {}).get("large", ""),
-                        "duration_ms": (t.get("duration", 0) or 0) * 1000,
-                        "isrc": t.get("isrc", ""),
-                        "hires": t.get("hires_streamable", False),
-                        "bit_depth": t.get("maximum_bit_depth", 0),
-                        "sample_rate": t.get("maximum_sampling_rate", 0),
-                        "track_number": t.get("track_number", 0),
-                        "total_tracks": t.get("album", {}).get("tracks_count", 0),
-                        "disc_number": t.get("media_number", 0) or 1,
-                        "year": (album_data.get("release_date_original") or "")[:4],
-                        "preview_url": "",
-                        "source": "qobuz", "service": "Qobuz",
-                    })
-                total = int(tracks_obj.get("total", 0) or 0)
-                _ = total  # total kept for debugging/telemetry if needed
-                _update_status("qobuz_tracks", "healthy", "", int((time.monotonic() - t0) * 1000))
-                return {"items": out, "has_more": False}
-            except Exception as e:
-                _update_status("qobuz_tracks", "error", str(e), int((time.monotonic() - t0) * 1000))
-                if not (isinstance(e, http_requests.HTTPError) and e.response is not None and e.response.status_code == 401):
-                    import logging
-                    logging.getLogger("search").warning(f"qobuz_tracks failed: {e}")
-                return {"items": [], "has_more": False}
+            qobuz_dl = QobuzDownloader()
+            r = qobuz_dl.session.get(
+                "https://www.qobuz.com/api.json/0.2/track/search",
+                params={"query": q, "limit": track_limit, "offset": offset, "app_id": qobuz_dl.APP_ID},
+                timeout=15,
+            )
+            r.raise_for_status()
+            payload = r.json()
+            tracks_obj = payload.get("tracks") or {}
+            out = []
+            for t in tracks_obj.get("items") or []:
+                album_data = t.get("album") or {}
+                out.append({
+                    "id": t.get("id"), "title": t.get("title", ""),
+                    "artist": (t.get("performer") or {}).get("name", ""),
+                    "album": album_data.get("title", ""),
+                    "cover_url": (album_data.get("image") or {}).get("large", ""),
+                    "duration_ms": (t.get("duration", 0) or 0) * 1000,
+                    "isrc": t.get("isrc", ""),
+                    "hires": t.get("hires_streamable", False),
+                    "bit_depth": t.get("maximum_bit_depth", 0),
+                    "sample_rate": t.get("maximum_sampling_rate", 0),
+                    "track_number": t.get("track_number", 0),
+                    "total_tracks": album_data.get("tracks_count", 0),
+                    "disc_number": t.get("media_number", 0) or 1,
+                    "year": (album_data.get("release_date_original") or "")[:4],
+                    "preview_url": "",
+                    "source": "qobuz", "service": "Qobuz",
+                })
+            return {"items": out, "has_more": False}
 
         def _do_qobuz_artists():
-            try:
-                qobuz_dl = QobuzDownloader()
-                r = qobuz_dl.session.get(
-                    "https://www.qobuz.com/api.json/0.2/artist/search",
-                    params={"query": q, "limit": artist_limit, "app_id": qobuz_dl.APP_ID},
-                    timeout=15,
-                )
-                r.raise_for_status()
-                out = []
-                for a in r.json().get("artists", {}).get("items", []):
-                    img = a.get("image", {})
-                    out.append({
-                        "id": a.get("id"), "name": a.get("name", ""),
-                        "image_url": img.get("large", "") or img.get("medium", "") or img.get("small", ""),
-                        "albums_count": a.get("albums_count", 0),
-                        "source": "qobuz", "service": "Qobuz",
-                    })
-                return out
-            except Exception as e:
-                if not (isinstance(e, http_requests.HTTPError) and e.response is not None and e.response.status_code == 401):
-                    import logging
-                    logging.getLogger("search").warning(f"qobuz_artists failed: {e}")
-                return []
+            qobuz_dl = QobuzDownloader()
+            r = qobuz_dl.session.get(
+                "https://www.qobuz.com/api.json/0.2/artist/search",
+                params={"query": q, "limit": artist_limit, "app_id": qobuz_dl.APP_ID},
+                timeout=15,
+            )
+            r.raise_for_status()
+            out = []
+            for a in (r.json().get("artists") or {}).get("items") or []:
+                img = a.get("image") or {}
+                out.append({
+                    "id": a.get("id"), "name": a.get("name", ""),
+                    "image_url": img.get("large", "") or img.get("medium", "") or img.get("small", ""),
+                    "albums_count": a.get("albums_count", 0),
+                    "source": "qobuz", "service": "Qobuz",
+                })
+            return out
 
         def _do_qobuz_albums():
-            try:
-                qobuz_dl = QobuzDownloader()
-                r = qobuz_dl.session.get(
-                    "https://www.qobuz.com/api.json/0.2/album/search",
-                    params={"query": q, "limit": album_limit, "app_id": qobuz_dl.APP_ID},
-                    timeout=15,
-                )
-                r.raise_for_status()
-                out = []
-                for al in r.json().get("albums", {}).get("items", []):
-                    out.append({
-                        "id": al.get("id"), "title": al.get("title", ""),
-                        "artist": al.get("artist", {}).get("name", ""),
-                        "cover_url": al.get("image", {}).get("large", ""),
-                        "tracks_count": al.get("tracks_count", 0),
-                        "release_date": al.get("release_date_original", ""),
-                        "year": (al.get("release_date_original") or "")[:4],
-                        "hires": al.get("hires_streamable", False),
-                        "source": "qobuz", "service": "Qobuz",
-                    })
-                return out
-            except Exception as e:
-                if not (isinstance(e, http_requests.HTTPError) and e.response is not None and e.response.status_code == 401):
-                    import logging
-                    logging.getLogger("search").warning(f"qobuz_albums failed: {e}")
-                return []
+            qobuz_dl = QobuzDownloader()
+            r = qobuz_dl.session.get(
+                "https://www.qobuz.com/api.json/0.2/album/search",
+                params={"query": q, "limit": album_limit, "app_id": qobuz_dl.APP_ID},
+                timeout=15,
+            )
+            r.raise_for_status()
+            out = []
+            for al in (r.json().get("albums") or {}).get("items") or []:
+                out.append({
+                    "id": al.get("id"), "title": al.get("title", ""),
+                    "artist": (al.get("artist") or {}).get("name", ""),
+                    "cover_url": (al.get("image") or {}).get("large", ""),
+                    "tracks_count": al.get("tracks_count", 0),
+                    "release_date": al.get("release_date_original", ""),
+                    "year": (al.get("release_date_original") or "")[:4],
+                    "hires": al.get("hires_streamable", False),
+                    "source": "qobuz", "service": "Qobuz",
+                })
+            return out
 
         def _do_itunes_tracks():
             r = http_requests.get(
@@ -723,18 +694,13 @@ def search():
         _tidal_results = {}
 
         def _do_tidal_tracks():
-            import time as _time
-            t0 = _time.monotonic()
-            try:
-                from backend.tidal import TidalSearchClient
-                client = TidalSearchClient()
-                tracks = client.search_tracks(q, limit=external_limit)
-                _tidal_results["albums"] = client.get_last_albums()
-                _update_status("tidal_tracks", client.last_status, client.last_error, int((_time.monotonic() - t0) * 1000))
-                return tracks
-            except Exception as e:
-                _update_status("tidal_tracks", "error", str(e), int((_time.monotonic() - t0) * 1000))
-                return []
+            from backend.tidal import TidalSearchClient
+            client = TidalSearchClient()
+            tracks = client.search_tracks(q, limit=external_limit)
+            if client.last_exception:
+                raise client.last_exception
+            _tidal_results["albums"] = client.get_last_albums()
+            return tracks
 
         def _do_youtube():
             return _youtube_search(q, external_limit)
@@ -765,20 +731,13 @@ def search():
             "source": "qobuz",
             "has_more": False, "offset": offset, "q": q,
         }
-        if fallback:
-            result["source"] = "itunes"
-
         done_labels = set()
         with ThreadPoolExecutor(max_workers=len(tasks)) as ex:
-            futures = {ex.submit(fn): label for label, fn in tasks}
+            futures = {ex.submit(_run_source, label, fn): label for label, fn in tasks}
             for future in as_completed(futures):
                 label = futures[future]
                 done_labels.add(label)
-                try:
-                    data = future.result()
-                except Exception as exc:
-                    data = []
-                    print(f"[search] {label} failed: {exc}")
+                data = future.result()
 
                 if label == "qobuz_tracks":
                     track_items = data.get("items", []) if isinstance(data, dict) else (data or [])
@@ -968,18 +927,8 @@ def search():
         result["source_status"] = source_status
         return result
 
-    # ── Try Qobuz first; fall back to iTunes on any error ──────────────────
     try:
-        result = _run_concurrent(q, offset, fallback=False)
-        if result["tracks"] or result["artists"] or result["albums"]:
-            return jsonify(result)
-    except Exception:
-        pass
-
-    # iTunes fallback
-    try:
-        result = _run_concurrent(q, offset, fallback=True)
-        return jsonify(result)
+        return jsonify(_run_concurrent(q, offset))
     except Exception as e:
         return jsonify({"error": f"Search failed: {str(e)}"}), 500
 

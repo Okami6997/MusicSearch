@@ -11,33 +11,8 @@ from typing import Optional
 
 import requests
 
+from .search import classify_search_error
 from .upstream_proxy_registry import merge_proxy_list, provider_overrides
-
-
-def _retry_with_backoff(
-    func,
-    *args,
-    retries: int = 3,
-    backoff_base: float = 1.0,
-    retry_on_statuses: tuple = (429, 500, 502, 503, 504),
-    **kwargs,
-):
-    """Execute a function with exponential backoff retry on transient failures."""
-    last_exc = None
-    for attempt in range(retries):
-        try:
-            return func(*args, **kwargs)
-        except Exception as exc:
-            last_exc = exc
-            # Check if it's a retryable HTTP status
-            if hasattr(exc, "response") and exc.response is not None:
-                if exc.response.status_code not in retry_on_statuses:
-                    raise
-            elif attempt == retries - 1:
-                raise
-            time.sleep(backoff_base * (2 ** attempt))
-    if last_exc:
-        raise last_exc
 
 
 class TidalSearchClient:
@@ -48,6 +23,8 @@ class TidalSearchClient:
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/145.0.0.0 Safari/537.36"
     )
+    GATEWAY_TIMEOUT = 8
+    TOTAL_TIMEOUT = 20
 
     def __init__(self):
         from .proxy_config import configure_session_proxy
@@ -60,78 +37,59 @@ class TidalSearchClient:
             self.APIS = merge_proxy_list(self.APIS, overrides.get("tidal_stream", []))
         except Exception:
             pass
-        self._api_url: str = ""
         self.last_status: str = "unknown"
         self.last_error: str = ""
+        self.last_exception: Exception | None = None
 
-    def _pick_api(self) -> str:
-        """Pick the first healthy API endpoint."""
-        if not self.APIS:
-            self._api_url = ""
-            self.last_status = "error"
-            self.last_error = "No Tidal endpoints available"
-            return ""
+    def _search_items(self, query: str, limit: int, deadline: float) -> list:
+        """Return the track items of the first gateway that gives a valid answer."""
+        if self.APIS:
+            last_exc: Exception = requests.Timeout("Tidal search time is used up")
+        else:
+            last_exc = ValueError("No Tidal endpoints available")
         for api in self.APIS:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             try:
-                r = self.session.head(api, timeout=5)
-                if r.status_code < 500:
-                    self._api_url = api
-                    return api
-            except Exception:
-                continue
-        self._api_url = self.APIS[0]
-        return self._api_url
+                resp = self.session.get(
+                    f"{api}/search",
+                    params={"s": query, "limit": limit},
+                    timeout=min(self.GATEWAY_TIMEOUT, remaining),
+                )
+                resp.raise_for_status()
+                result = resp.json()
+                items = result
+                if isinstance(result, dict):
+                    items = result.get("data")
+                    if isinstance(items, dict):
+                        items = items.get("items")
+                    if not items:
+                        items = result.get("tracks", items)
+                if not isinstance(items, list):
+                    raise ValueError("Tidal answer has no track list")
+                return items
+            except Exception as exc:
+                last_exc = exc
+        raise last_exc
+
+    @staticmethod
+    def _cover_url(cover_uuid) -> str:
+        if not cover_uuid:
+            return ""
+        return f"https://resources.tidal.com/images/{cover_uuid.replace('-', '/')}/640x640.jpg"
 
     def search_tracks(self, query: str, limit: int = 20) -> list[dict]:
         """Search Tidal tracks by query term using the proxy API search endpoint."""
         self.last_status = "unknown"
         self.last_error = ""
+        self.last_exception = None
+        self._last_albums = []
 
         try:
-            api = self._pick_api()
-            if not api:
-                return []
+            items = self._search_items(query, limit, time.monotonic() + self.TOTAL_TIMEOUT)
 
-            def _do_search():
-                # Try to use a search endpoint if available, otherwise fall back to
-                # trying to fetch track directly via ID resolution
-                resp = self.session.get(
-                    f"{api}/search",
-                    params={"s": query, "limit": limit},
-                    timeout=20,
-                )
-                if resp.status_code == 429:
-                    return None, resp.status_code, "rate limited"
-                if resp.status_code >= 500:
-                    return None, resp.status_code, "server error"
-                resp.raise_for_status()
-                return resp.json(), resp.status_code, ""
-
-            result, status_code, error_msg = _retry_with_backoff(
-                _do_search, retries=3, backoff_base=1.0
-            )
-
-            if status_code == 429:
-                self.last_status = "rate_limited"
-                self.last_error = "429 rate limit"
-            elif status_code >= 500:
-                self.last_status = "degraded"
-                self.last_error = f"status {status_code}"
-            elif error_msg:
-                self.last_status = "error"
-                self.last_error = error_msg
-            else:
-                self.last_status = "healthy"
-
-            if not result:
-                return []
-
-            # Parse the response - Tidal proxy APIs return various formats
-            # Format: {"version":"2.8","data":{"limit":5,"offset":0,"totalNumberOfItems":300,"items":[...]}}
             tracks = []
-            data_obj = result if isinstance(result, list) else result.get("data", {}) or {}
-            items = data_obj if isinstance(data_obj, list) else data_obj.get("items", []) or result.get("tracks", []) or []
-
             for item in items[:limit]:
                 if isinstance(item, dict):
                     # Standardize response format
@@ -139,15 +97,20 @@ class TidalSearchClient:
                     if not track_id:
                         continue
                     # Artist can be a string or dict
-                    artist_val = item.get("artist", "")
+                    artist_val = item.get("artist") or ""
                     if isinstance(artist_val, dict):
-                        artist_val = artist_val.get("name", "")
+                        artist_val = artist_val.get("name") or ""
+                    album_val = item.get("album") or item.get("albumName") or ""
+                    album_cover = ""
+                    if isinstance(album_val, dict):
+                        album_cover = self._cover_url(album_val.get("cover"))
+                        album_val = album_val.get("title") or ""
                     tracks.append({
                         "id": str(track_id),
-                        "title": item.get("title", ""),
+                        "title": item.get("title") or "",
                         "artist": artist_val,
-                        "album": item.get("album", "") or item.get("albumName", ""),
-                        "cover_url": item.get("cover") or item.get("albumArt") or item.get("image", ""),
+                        "album": album_val,
+                        "cover_url": album_cover or item.get("cover") or item.get("albumArt") or item.get("image") or "",
                         "duration_ms": (item.get("duration", 0) or 0) * 1000,
                         "isrc": item.get("isrc", ""),
                         "hires": item.get("hires", False),
@@ -166,21 +129,20 @@ class TidalSearchClient:
             for item in items[:50]:  # scan more items for album diversity
                 if isinstance(item, dict):
                     album_obj = item.get("album", {})
-                    if not album_obj or not album_obj.get("id"):
+                    if not isinstance(album_obj, dict) or not album_obj.get("id"):
                         continue
                     aid = album_obj["id"]
                     if aid in seen_album_ids:
                         continue
                     seen_album_ids.add(aid)
                     # Resolve artist name
-                    artist_val = item.get("artist", "")
+                    artist_val = item.get("artist") or ""
                     if isinstance(artist_val, dict):
-                        artist_val = artist_val.get("name", "")
-                    cover_uuid = album_obj.get("cover", "")
-                    cover_url = f"https://resources.tidal.com/images/{cover_uuid.replace('-', '/')}/640x640.jpg" if cover_uuid else ""
+                        artist_val = artist_val.get("name") or ""
+                    cover_url = self._cover_url(album_obj.get("cover"))
                     albums_out.append({
                         "id": str(aid),
-                        "title": album_obj.get("title", ""),
+                        "title": album_obj.get("title") or "",
                         "artist": artist_val,
                         "cover_url": cover_url,
                         "tracks_count": 0,
@@ -191,12 +153,13 @@ class TidalSearchClient:
                         "service": "Tidal",
                     })
             self._last_albums = albums_out
+            self.last_status = "healthy"
 
             return tracks
 
         except Exception as e:
-            self.last_status = "error"
-            self.last_error = str(e)
+            self.last_exception = e
+            self.last_status, self.last_error = classify_search_error(e)
             return []
 
     def get_last_albums(self) -> list[dict]:

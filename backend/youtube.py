@@ -155,17 +155,13 @@ class YouTubeDownloader:
         search_url = (
             f"https://music.youtube.com/search?q={quote(query)}"
         )
-        try:
-            headers = {
-                "User-Agent": self.UA,
-                "Accept-Language": "en-US,en;q=0.9",
-            }
-            resp = self.session.get(search_url, headers=headers, timeout=15)
-            resp.raise_for_status()
-            text = resp.text
-        except Exception as e:
-            print(f"[YouTube Music] Search error: {e}")
-            return []
+        headers = {
+            "User-Agent": self.UA,
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        resp = self.session.get(search_url, headers=headers, timeout=15)
+        resp.raise_for_status()
+        text = resp.text
 
         # Extract video data from the page's initial data JSON
         results = []
@@ -196,63 +192,39 @@ class YouTubeDownloader:
             try:
                 data = _json.loads(m.group(1))
                 # Navigate the nested structure to find music results
-                contents = (
-                    data.get("contents", {})
-                    .get("tabbedSearchResultsRenderer", {})
-                    .get("tabs", [{}])[0]
-                    .get("tabRenderer", {})
-                    .get("content", {})
-                    .get("sectionListRenderer", {})
-                    .get("contents", [])
-                )
+                tabs = ((data.get("contents") or {}).get("tabbedSearchResultsRenderer") or {}).get("tabs")
+                tab = ((tabs or [{}])[0] or {}).get("tabRenderer") or {}
+                contents = ((tab.get("content") or {}).get("sectionListRenderer") or {}).get("contents") or []
                 for section in contents:
-                    items = (
-                        section.get("musicShelfRenderer", {})
-                        .get("contents", [])
-                    )
+                    items = ((section or {}).get("musicShelfRenderer") or {}).get("contents") or []
                     for item in items:
                         if len(results) >= limit:
                             break
-                        renderer = item.get(
-                            "musicResponsiveListItemRenderer", {}
-                        )
+                        renderer = (item or {}).get("musicResponsiveListItemRenderer") or {}
                         # Extract video ID
-                        overlay = renderer.get("overlay", {})
-                        play_btn = (
-                            overlay
-                            .get("musicItemThumbnailOverlayRenderer", {})
-                            .get("content", {})
-                            .get("musicPlayButtonRenderer", {})
-                            .get("playNavigationEndpoint", {})
-                            .get("watchEndpoint", {})
-                        )
+                        play_btn = renderer.get("overlay") or {}
+                        for name in ("musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer",
+                                     "playNavigationEndpoint", "watchEndpoint"):
+                            play_btn = play_btn.get(name) or {}
                         vid = play_btn.get("videoId", "")
                         if not vid or vid in seen_ids:
                             continue
                         seen_ids.add(vid)
 
                         # Extract title and artist from flex columns
-                        flex_cols = renderer.get("flexColumns", [])
+                        flex_cols = renderer.get("flexColumns") or []
                         title = ""
                         artist = ""
                         album = ""
                         if len(flex_cols) > 0:
-                            runs = (
-                                flex_cols[0]
-                                .get("musicResponsiveListItemFlexColumnRenderer", {})
-                                .get("text", {})
-                                .get("runs", [])
-                            )
+                            column = (flex_cols[0] or {}).get("musicResponsiveListItemFlexColumnRenderer") or {}
+                            runs = (column.get("text") or {}).get("runs") or []
                             if runs:
-                                title = runs[0].get("text", "")
+                                title = (runs[0] or {}).get("text") or ""
                         if len(flex_cols) > 1:
-                            runs = (
-                                flex_cols[1]
-                                .get("musicResponsiveListItemFlexColumnRenderer", {})
-                                .get("text", {})
-                                .get("runs", [])
-                            )
-                            parts = [r.get("text", "") for r in runs]
+                            column = (flex_cols[1] or {}).get("musicResponsiveListItemFlexColumnRenderer") or {}
+                            runs = (column.get("text") or {}).get("runs") or []
+                            parts = [(r or {}).get("text") or "" for r in runs]
                             # Format: "Artist • Album • Duration" separated by " • "
                             text_parts = "".join(parts).split(" \u2022 ")
                             if text_parts:
@@ -261,15 +233,11 @@ class YouTubeDownloader:
                                 album = text_parts[1].strip()
 
                         # Extract thumbnail
-                        thumbs = (
-                            renderer.get("thumbnail", {})
-                            .get("musicThumbnailRenderer", {})
-                            .get("thumbnail", {})
-                            .get("thumbnails", [])
-                        )
+                        thumbs = (renderer.get("thumbnail") or {}).get("musicThumbnailRenderer") or {}
+                        thumbs = (thumbs.get("thumbnail") or {}).get("thumbnails") or []
                         cover = ""
                         if thumbs:
-                            cover = thumbs[-1].get("url", "")
+                            cover = (thumbs[-1] or {}).get("url") or ""
 
                         results.append({
                             "id": vid,

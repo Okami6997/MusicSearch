@@ -36,27 +36,28 @@ class SoundCloudClient:
         except Exception:
             return url
 
-    def _fetch_client_id(self, query: str = "music") -> str:
+    def _fetch_client_id(self, query: str = "music", raise_errors: bool = False) -> str:
         if self._client_id:
             return self._client_id
         try:
-            html = self.session.get(
+            resp = self.session.get(
                 f"https://soundcloud.com/search/sounds?q={requests.utils.quote(query)}",
                 timeout=20,
-            ).text
-            m = re.search(r"window\.__sc_hydration\s*=\s*(\[.*?\]);", html, re.S)
-            if not m:
-                return ""
-            arr = json.loads(m.group(1))
+            )
+            resp.raise_for_status()
+            m = re.search(r"window\.__sc_hydration\s*=\s*(\[.*?\]);", resp.text, re.S)
+            arr = json.loads(m.group(1)) if m else []
             for obj in arr:
                 if obj.get("hydratable") == "apiClient":
                     cid = (obj.get("data", {}) or {}).get("id", "")
                     if cid:
                         self._client_id = cid
                         return cid
+            raise ValueError("SoundCloud client id not found")
         except Exception:
+            if raise_errors:
+                raise
             return ""
-        return ""
 
     def resolve_set(self, url: str) -> list[dict]:
         """Resolve a SoundCloud set/playlist URL into a list of tracks.
@@ -135,24 +136,18 @@ class SoundCloudClient:
         return out
 
     def search_tracks(self, query: str, limit: int = 10) -> list[dict]:
-        client_id = self._fetch_client_id(query)
-        if not client_id:
-            return []
-
-        try:
-            resp = self.session.get(
-                "https://api-v2.soundcloud.com/search/tracks",
-                params={
-                    "q": query,
-                    "limit": limit,
-                    "client_id": client_id,
-                },
-                timeout=20,
-            )
-            resp.raise_for_status()
-            payload = resp.json()
-        except Exception:
-            return []
+        client_id = self._fetch_client_id(query, raise_errors=True)
+        resp = self.session.get(
+            "https://api-v2.soundcloud.com/search/tracks",
+            params={
+                "q": query,
+                "limit": limit,
+                "client_id": client_id,
+            },
+            timeout=20,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
 
         out = []
         for t in payload.get("collection", []) or []:
