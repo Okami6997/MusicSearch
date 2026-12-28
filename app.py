@@ -6,11 +6,13 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import time
 import uuid
 from datetime import datetime
 from threading import Lock, Thread
+from urllib.parse import urlsplit
 
 from flask import Flask, render_template, request, jsonify
 from flask_socketio import SocketIO, emit
@@ -41,7 +43,8 @@ except Exception:
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.urandom(32).hex()
 app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode=_async_mode, ping_timeout=60)
+# Socket.IO runs outside ProxyFix, so it must read the forwarded headers itself.
+socketio = SocketIO(app, cors_trust_forwarded_headers=True, async_mode=_async_mode, ping_timeout=60)
 
 # ── Global state ─────────────────────────────────────────────
 
@@ -51,7 +54,9 @@ musicbrainz_client = MusicBrainzClient()
 download_manager: DownloadManager | None = None
 
 DEFAULT_DIR = os.environ.get("SONGSFETCH_OUTPUT_DIR") or os.path.join(os.path.expanduser("~"), "Music", "SongsFetch")
-SETTINGS_FILE = os.path.join(os.path.dirname(__file__), ".songsfetch-settings.json")
+SETTINGS_FILE = os.path.join(
+    os.environ.get("SONGSFETCH_DATA_DIR") or os.path.dirname(__file__), ".songsfetch-settings.json"
+)
 DEFAULT_SETTINGS = {
     "output_dir": DEFAULT_DIR,
     "preferred_source": "tidal",
@@ -82,8 +87,8 @@ def _save_settings() -> None:
     try:
         with open(SETTINGS_FILE, "w", encoding="utf-8") as fh:
             json.dump(settings, fh, indent=2, sort_keys=True)
-    except Exception:
-        pass
+    except Exception as e:
+        app.logger.warning("Could not save settings to %s: %s", SETTINGS_FILE, e)
 
 
 def _init_download_manager():
@@ -211,12 +216,74 @@ def _youtube_search(q: str, limit: int = 10) -> list[dict]:
         return []
 
 
-@app.after_request
-def add_cors_headers(response):
-    response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-    return response
+def _origin_matches_host(origin: str) -> bool:
+    try:
+        source = urlsplit(origin)
+        # request.host is empty for names with an underscore.
+        target = urlsplit(f"//{request.environ.get('HTTP_HOST', '')}")
+        default_port = {"http": 80, "https": 443}.get(source.scheme)
+        return (
+            source.hostname is not None
+            and source.hostname == target.hostname
+            and (source.port or default_port) == (target.port or default_port)
+        )
+    except ValueError:
+        return False
+
+
+@app.before_request
+def reject_cross_origin_writes():
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+    origin = request.headers.get("Origin")
+    if origin is not None and not _origin_matches_host(origin):
+        return jsonify({"error": "Cross-origin request rejected"}), 403
+    return None
+
+
+TIDAL_ALBUM_ERROR = (
+    "Tidal albums cannot be opened, because SongLink closed its public API. "
+    "Use the same album from another source."
+)
+
+
+def _deezer_json(url: str, **kwargs) -> dict:
+    response = http_requests.get(url, **kwargs)
+    response.raise_for_status()
+    body = response.json() or {}
+    # Deezer reports errors, quota limits included, with HTTP 200.
+    if "error" in body:
+        raise ValueError(f"Deezer error: {body['error'].get('message', body['error'])}")
+    return body
+
+
+def _deezer_album_tracks(album_id: str) -> list[dict]:
+    album = _deezer_json(f"https://api.deezer.com/album/{album_id}", timeout=10)
+    rows = _deezer_json(
+        f"https://api.deezer.com/album/{album_id}/tracks", params={"limit": 500}, timeout=15,
+    ).get("data", []) or []
+
+    album_title = album.get("title", "")
+    album_artist = album.get("artist", {}).get("name", "")
+    cover_url = album.get("cover_big", "")
+    album_year = (album.get("release_date") or "")[:4]
+    total_tracks = int(album.get("nb_tracks", 0) or len(rows))
+
+    return [{
+        "id": t.get("id"),
+        "title": t.get("title", ""),
+        "artist": t.get("artist", {}).get("name", "") or album_artist,
+        "duration_ms": int((t.get("duration", 0) or 0) * 1000),
+        "track_number": int(t.get("track_position", 0) or 0),
+        "disc_number": int(t.get("disk_number", 0) or 1),
+        "total_tracks": total_tracks,
+        "album": album_title,
+        "cover_url": cover_url,
+        "year": album_year,
+        "isrc": t.get("isrc", ""),
+        "url": t.get("link", ""),
+        "source": "deezer",
+    } for t in rows]
 
 
 # ── Routes ───────────────────────────────────────────────────
@@ -342,27 +409,9 @@ def resolve_album():
                     "url": "", "source": "qobuz",
                 })
         elif platform == "deezer":
-            r = http_requests.get(f"https://api.deezer.com/album/{album_id}/tracks", timeout=15)
-            if r.status_code == 200:
-                data = r.json()
-                album_r = http_requests.get(f"https://api.deezer.com/album/{album_id}", timeout=10).json()
-                album_title = album_r.get("title", "")
-                album_artist = album_r.get("artist", {}).get("name", "")
-                cover_url = album_r.get("cover_big", "")
-                album_year = (album_r.get("release_date") or "")[:4]
-                total_tracks = album_r.get("nb_tracks", 0)
-                for t in data.get("data", []):
-                    tracks.append({
-                        "title": t.get("title", ""),
-                        "artist": t.get("artist", {}).get("name", "") or album_artist,
-                        "album": album_title, "cover_url": cover_url,
-                        "duration_ms": int((t.get("duration", 0) or 0) * 1000),
-                        "track_number": int(t.get("track_position", 0) or 0),
-                        "total_tracks": total_tracks,
-                        "disc_number": int(t.get("disk_number", 0) or 1),
-                        "year": album_year, "isrc": t.get("isrc", ""),
-                        "url": t.get("link", ""), "source": "deezer",
-                    })
+            tracks = [{k: v for k, v in t.items() if k != "id"} for t in _deezer_album_tracks(album_id)]
+        elif platform == "tidal" and parsed.get("type") == "album":
+            return jsonify({"error": TIDAL_ALBUM_ERROR}), 400
         elif platform == "amazon":
             from backend.amazon import AmazonDownloader
             tracks = AmazonDownloader().expand_album(url)
@@ -408,51 +457,6 @@ def resolve_playlist():
         return jsonify({"error": str(e)}), 500
 
 
-@app.route("/api/preview", methods=["GET"])
-def proxy_preview():
-    """Proxy audio preview URLs to bypass CORS restrictions.
-    
-    Accepts a URL parameter and streams the audio content with
-    appropriate headers to allow browser playback.
-    """
-    import requests as _requests
-    url = request.args.get("url", "").strip()
-    if not url:
-        return jsonify({"error": "URL required"}), 400
-    
-    # Validate it's a media URL (preview URLs typically contain audio/video extensions or known CDN patterns)
-    valid_patterns = [
-        "preview", "mp3", "audio", "cdn", "scdn", "dzcdn",
-        "itunes", "apple", "spotify", "youtube", "video"
-    ]
-    if not any(p in url.lower() for p in valid_patterns):
-        return jsonify({"error": "Invalid preview URL"}), 400
-    
-    try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Accept": "audio/*,*/*",
-            "Accept-Encoding": "identity",
-        }
-        resp = _requests.get(url, headers=headers, timeout=30, stream=True)
-        resp.raise_for_status()
-        
-        # Stream the response with appropriate headers
-        from flask import Response
-        return Response(
-            resp.iter_content(chunk_size=65536),
-            status=resp.status_code,
-            headers={
-                "Content-Type": resp.headers.get("Content-Type", "audio/mpeg"),
-                "Content-Length": resp.headers.get("Content-Length", ""),
-                "Accept-Ranges": "none",
-                "Cache-Control": "public, max-age=3600",
-            }
-        )
-    except Exception as e:
-        return jsonify({"error": f"Failed to proxy preview: {str(e)}"}), 500
-
-
 @app.route("/api/search", methods=["GET"])
 def search():
     """Search for tracks by query or ISRC. Emits partial results via SocketIO as
@@ -467,7 +471,7 @@ def search():
     adv_album = request.args.get("album", "").strip()
 
     # If it looks like an ISRC, search by ISRC via Qobuz (fast single-result path)
-    if len(q) == 12 and q[:2].isalpha() and q[2:].isalnum():
+    if re.fullmatch(r"[A-Za-z]{2}[A-Za-z0-9]{3}[0-9]{7}", q):
         try:
             from backend.qobuz import QobuzDownloader
             qobuz = QobuzDownloader()
@@ -999,6 +1003,8 @@ def search_expand():
     album_sources = {"qobuz", "itunes", "spotify", "amazon", "youtube", "deezer"}
     artist_sources = {"qobuz", "itunes"}
 
+    if kind == "album" and source == "tidal":
+        return jsonify({"error": TIDAL_ALBUM_ERROR}), 400
     if kind == "album" and source not in album_sources:
         return jsonify({"error": f"source must be one of: {', '.join(sorted(album_sources))}"}), 400
     if kind == "artist" and source not in artist_sources:
@@ -1026,38 +1032,7 @@ def search_expand():
             return jsonify({"kind": kind, "source": source, "items": tracks or []})
 
         if kind == "album" and source == "deezer":
-            album_r = http_requests.get(f"https://api.deezer.com/album/{item_id}", timeout=10)
-            album_r.raise_for_status()
-            album = album_r.json() or {}
-
-            tracks_r = http_requests.get(f"https://api.deezer.com/album/{item_id}/tracks", timeout=15)
-            tracks_r.raise_for_status()
-            rows = tracks_r.json().get("data", []) or []
-
-            album_title = album.get("title", "")
-            album_artist = album.get("artist", {}).get("name", "")
-            album_cover = album.get("cover_big", "")
-            album_year = (album.get("release_date") or "")[:4]
-            total_tracks = int(album.get("nb_tracks", 0) or len(rows))
-
-            items = []
-            for t in rows:
-                items.append({
-                    "id": t.get("id"),
-                    "title": t.get("title", ""),
-                    "artist": t.get("artist", {}).get("name", "") or album_artist,
-                    "duration_ms": int((t.get("duration", 0) or 0) * 1000),
-                    "track_number": int(t.get("track_position", 0) or 0),
-                    "disc_number": int(t.get("disk_number", 0) or 1),
-                    "total_tracks": total_tracks,
-                    "album": album_title,
-                    "cover_url": album_cover,
-                    "year": album_year,
-                    "isrc": t.get("isrc", ""),
-                    "url": t.get("link", ""),
-                    "source": "deezer",
-                })
-            return jsonify({"kind": kind, "source": source, "items": items})
+            return jsonify({"kind": kind, "source": source, "items": _deezer_album_tracks(item_id)})
 
         if source == "qobuz":
             from backend.qobuz import QobuzDownloader
@@ -1472,6 +1447,38 @@ def download_album():
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
         except Exception as e:
             return jsonify({"error": f"YouTube album fetch failed: {str(e)}"}), 500
+
+    if source == "tidal":
+        return jsonify({"error": TIDAL_ALBUM_ERROR}), 400
+
+    if source == "deezer":
+        try:
+            tracks = _deezer_album_tracks(album_id)
+            if not tracks:
+                return jsonify({"error": "No tracks found for this Deezer album"}), 404
+
+            total_discs = max(t["disc_number"] for t in tracks)
+            for idx, t in enumerate(tracks):
+                task_id = download_manager.add_track(
+                    url=t["url"],
+                    isrc=t["isrc"],
+                    title=t["title"],
+                    artist=t["artist"],
+                    album=t["album"],
+                    cover_url=t["cover_url"],
+                    duration_ms=t["duration_ms"],
+                    track_number=t["track_number"],
+                    total_tracks=t["total_tracks"],
+                    disc_number=t["disc_number"],
+                    total_discs=total_discs,
+                    year=t["year"],
+                    batch_id=batch_id,
+                    batch_seq=idx,
+                )
+                task_ids.append(task_id)
+            return jsonify({"task_ids": task_ids, "count": len(task_ids)})
+        except Exception as e:
+            return jsonify({"error": f"Deezer album fetch failed: {str(e)}"}), 500
 
     return jsonify({"error": f"Album download not supported for source: {source}"}), 400
 
@@ -2188,4 +2195,4 @@ def on_connect():
 
 
 if __name__ == "__main__":
-    socketio.run(app, host="0.0.0.0", port=4000, debug=True)
+    socketio.run(app, host=os.environ.get("SONGSFETCH_HOST") or "127.0.0.1", port=4000)

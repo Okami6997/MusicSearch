@@ -312,6 +312,8 @@ def delete_files(files: list[str]) -> list[dict]:
         try:
             if not os.path.isfile(fp):
                 result["error"] = "File not found"
+            elif os.path.splitext(fp)[1].lower() not in AUDIO_EXTS:
+                result["error"] = "Not an audio file"
             else:
                 os.remove(fp)
                 result["success"] = True
