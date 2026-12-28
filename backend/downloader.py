@@ -6,10 +6,9 @@ import time
 import traceback
 import uuid
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import Enum
-from threading import Lock, Thread
+from threading import Lock, Thread, main_thread
 from typing import Callable, Optional
 
 import requests as _req
@@ -45,6 +44,9 @@ class DownloadStatus(str, Enum):
 
 class _CancelledError(Exception):
     """Raised internally when a task is cancelled."""
+
+
+_FINISHED = (DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED)
 
 
 @dataclass
@@ -95,8 +97,7 @@ class DownloadManager:
         self.on_progress = on_progress
         self.tasks: OrderedDict[str, DownloadTask] = OrderedDict()
         self._lock = Lock()
-        self._running = False
-        self._thread: Optional[Thread] = None
+        self._workers = 0
         self.tidal = TidalDownloader()
         self.qobuz = QobuzDownloader()
         self.amazon = AmazonDownloader()
@@ -120,8 +121,7 @@ class DownloadManager:
         self._source_backoff_until: dict[str, float] = {}
         self._source_last_error: dict[str, str] = {}
         # Batch ordering: buffer completed tasks until they can be flushed in seq order
-        self._batch_next_seq: dict[str, int] = {}
-        self._batch_buffer: dict[str, dict[int, tuple]] = {}  # bid -> {seq: (task, filepath)}
+        self._batch_buffer: dict[str, dict[int, tuple]] = {}  # bid -> {seq: (task, failed)}
         self._cancelled_ids: set[str] = set()
 
     def add_track(self, url: str = "", isrc: str = "", title: str = "",
@@ -181,39 +181,34 @@ class DownloadManager:
 
     def cancel_task(self, task_id: str):
         """Cancel a queued or in-progress download."""
-        with self._lock:
-            task = self.tasks.get(task_id)
-            if task and task.status not in (
-                DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED
-            ):
-                self._cancelled_ids.add(task_id)
-                if task.status == DownloadStatus.QUEUED:
-                    task.status = DownloadStatus.CANCELLED
-                    self._notify(task)
+        self._cancel(task_id)
 
     def cancel_all(self):
         """Cancel all queued and in-progress downloads."""
+        self._cancel()
+
+    def _cancel(self, task_id: Optional[str] = None):
+        dropped = []
         with self._lock:
             for task in self.tasks.values():
-                if task.status not in (
-                    DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED
-                ):
-                    self._cancelled_ids.add(task.id)
-                    if task.status == DownloadStatus.QUEUED:
-                        task.status = DownloadStatus.CANCELLED
-                        self._notify(task)
+                if task_id not in (None, task.id) or task.status in _FINISHED:
+                    continue
+                self._cancelled_ids.add(task.id)
+                if task.status == DownloadStatus.QUEUED:
+                    task.status = DownloadStatus.CANCELLED
+                    dropped.append(task)
+        for task in dropped:
+            self._notify(task)
+        for bid in {t.batch_id for t in dropped if t.batch_id}:
+            self._flush_batch(bid)
 
     def clear_completed(self):
         with self._lock:
             self.tasks = OrderedDict(
                 (k, v) for k, v in self.tasks.items()
-                if v.status not in (
-                    DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED
-                )
+                if v.status not in _FINISHED
             )
-            self._cancelled_ids.difference_update(
-                set(self.tasks.keys())
-            )
+            self._cancelled_ids.intersection_update(self.tasks)
 
     def reload_provider_clients(self):
         """Re-create provider clients so refreshed endpoint overrides are picked up."""
@@ -226,41 +221,33 @@ class DownloadManager:
         self.pandora = PandoraDownloader()
 
     def _ensure_running(self):
-        if not self._running:
-            self._running = True
-            self._thread = Thread(target=self._worker, daemon=True)
-            self._thread.start()
+        with self._lock:
+            if self._workers >= self._max_workers:
+                return
+            self._workers += 1
+        # Not daemon (request threads are): exit must not truncate a running download.
+        Thread(target=self._worker, daemon=False).start()
 
     def _worker(self):
-        max_workers = self._max_workers
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            while True:
-                tasks = self._get_queued_tasks(max_workers)
-                if not tasks:
-                    self._running = False
-                    return
+        while True:
+            task = self._claim_next_task()
+            if task is None:
+                return
+            try:
+                self._process(task)
+            except Exception:
+                traceback.print_exc()
 
-                futures = {executor.submit(self._process, task): task for task in tasks}
-                for future in as_completed(futures):
-                    try:
-                        future.result()
-                    except Exception:
-                        pass  # Exceptions already handled in _process
-
-    def _get_queued_tasks(self, limit: int) -> list[DownloadTask]:
-        """Get up to `limit` queued tasks that are not cancelled."""
+    def _claim_next_task(self) -> Optional[DownloadTask]:
         with self._lock:
-            queued = [
-                t for t in self.tasks.values()
-                if t.status == DownloadStatus.QUEUED and t.id not in self._cancelled_ids
-            ]
-            return queued[:limit]
-
-    def _next_task(self) -> Optional[DownloadTask]:
-        with self._lock:
-            for t in self.tasks.values():
+            # The main thread counts as stopped while Python joins the workers.
+            queued = self.tasks.values() if main_thread().is_alive() else ()
+            for t in queued:
                 if t.status == DownloadStatus.QUEUED:
+                    t.status = DownloadStatus.RESOLVING
                     return t
+            # Retire under the same lock, so add_track cannot miss a free slot.
+            self._workers -= 1
         return None
 
     def _check_cancelled(self, task: DownloadTask):
@@ -551,6 +538,8 @@ class DownloadManager:
             with self._lock:
                 self._cancelled_ids.discard(task.id)
             self._notify(task)
+            if task.batch_id:
+                self._flush_batch(task.batch_id)
         except Exception as e:
             task.error = str(e)
             traceback.print_exc()
@@ -646,6 +635,8 @@ class DownloadManager:
                 task.source = name
                 return path
             except Exception as e:
+                # A cancel raised in progress_cb (maybe wrapped) is not a source failure.
+                self._check_cancelled(task)
                 print(f"[Download] '{task.title}' — {name} failed: {e}")
                 self._record_source_failure(name, str(e))
                 task.error = f"{name} failed, trying next source"
@@ -755,13 +746,14 @@ class DownloadManager:
         }
         if pref in preferred_fallbacks:
             name, fn, has_data = preferred_fallbacks[pref]
-            if has_data:
-                sources.append((name, fn))
-
-        if pref in order:
-            name, fn, has_data = order.pop(pref)
             if has_data and not self._is_source_in_backoff(name):
                 sources.append((name, fn))
+
+        cooled_down = []
+        if pref in order:
+            name, fn, has_data = order.pop(pref)
+            if has_data:
+                (cooled_down if self._is_source_in_backoff(name) else sources).append((name, fn))
 
         # Then remaining sources that actually have data.
         with_data = []
@@ -773,7 +765,6 @@ class DownloadManager:
         sources.extend(with_data)
 
         # Providers in cooldown are appended after healthy primaries and fallback-only sources.
-        cooled_down = []
         for key, (name, fn, has_data) in order.items():
             if has_data and self._is_source_in_backoff(name) and not any(
                 existing_name == name for existing_name, _ in sources
@@ -783,7 +774,8 @@ class DownloadManager:
         # SoundCloud fallback — only when a SoundCloud URL is available.
         soundcloud_in_sources = any(n.lower() == "soundcloud" for n, _ in sources)
         if not soundcloud_in_sources and soundcloud_url:
-            sources.append(("SoundCloud", soundcloud_fn))
+            (cooled_down if self._is_source_in_backoff("SoundCloud") else sources).append(
+                ("SoundCloud", soundcloud_fn))
 
         # YouTube last resort — only appended after all other sources including SoundCloud.
         # Uses title+artist search when no youtube_url is available.
@@ -832,32 +824,29 @@ class DownloadManager:
         return 0
 
     def _flush_batch_completion(self, task: DownloadTask, failed: bool = False):
-        """Buffer a completed/failed batch task and flush all consecutive
-        completed tasks starting from the next expected sequence number."""
-        bid = task.batch_id
+        """Buffer a completed/failed batch task, then flush the batch."""
         with self._lock:
-            if bid not in self._batch_next_seq:
-                # Determine the lowest batch_seq for this batch
-                seqs = [t.batch_seq for t in self.tasks.values()
-                        if t.batch_id == bid]
-                self._batch_next_seq[bid] = min(seqs) if seqs else 0
-            self._batch_buffer.setdefault(bid, {})[task.batch_seq] = (task, failed)
+            self._batch_buffer.setdefault(task.batch_id, {})[task.batch_seq] = (task, failed)
+        self._flush_batch(task.batch_id)
 
-            # Flush all consecutive completed entries
-            while self._batch_next_seq[bid] in self._batch_buffer.get(bid, {}):
-                seq = self._batch_next_seq[bid]
-                buf_task, buf_failed = self._batch_buffer[bid].pop(seq)
-                buf_task.status = DownloadStatus.FAILED if buf_failed else DownloadStatus.COMPLETED
-                self._batch_next_seq[bid] = seq + 1
-                self._notify(buf_task)
-
-            # Clean up batch tracking when all tasks are done
-            batch_tasks = [t for t in self.tasks.values() if t.batch_id == bid]
-            all_done = all(t.status in (DownloadStatus.COMPLETED, DownloadStatus.FAILED)
-                          for t in batch_tasks)
-            if all_done and bid in self._batch_next_seq:
-                del self._batch_next_seq[bid]
+    def _flush_batch(self, bid: str):
+        """Finish buffered tasks, in seq order, that no earlier unfinished task blocks."""
+        flushed = []
+        with self._lock:
+            buffer = self._batch_buffer.get(bid, {})
+            while buffer:
+                seq = min(buffer)
+                if any(t.batch_id == bid and t.batch_seq < seq and t.status not in _FINISHED
+                       for t in self.tasks.values()):
+                    break
+                task, failed = buffer.pop(seq)
+                task.status = DownloadStatus.FAILED if failed else DownloadStatus.COMPLETED
+                self._cancelled_ids.discard(task.id)
+                flushed.append(task)
+            if not buffer:
                 self._batch_buffer.pop(bid, None)
+        for task in flushed:
+            self._notify(task)
 
     def _embed(self, filepath: str, task: DownloadTask, isrc: str):
         meta = Metadata(

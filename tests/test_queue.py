@@ -1,0 +1,436 @@
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from backend.downloader import DownloadManager, DownloadStatus
+from backend.tidal import TidalDownloader
+
+WAIT = 3
+
+EXIT_SCRIPT = '''
+import socket, sys, threading, time, requests
+def blocked(*a, **k): raise OSError("network blocked")
+def send(self, request, **k): raise requests.ConnectionError("network blocked")
+socket.create_connection = socket.getaddrinfo = blocked
+requests.Session.send = send
+sys.path.insert(0, sys.argv[1])
+import backend.downloader as downloader
+downloader.add_download = lambda *a: None
+running = threading.Event()
+def report(task):
+    if task["status"] == "completed":
+        sys.stderr.write("completed " + task["title"] + "\\n")
+def download(task, *a):
+    sys.stderr.write("started " + task.title + "\\n")
+    running.set()
+    time.sleep(0.3)
+    return "x.flac"
+manager = downloader.DownloadManager(sys.argv[2], on_progress=report)
+manager.auto_resample = False
+manager._max_workers = 1
+manager._embed = lambda *a: None
+manager._download = download
+request = threading.Thread(target=lambda: [manager.add_track(title=t) for t in ("slow", "queued")],
+                           daemon=True)
+request.start()
+request.join()
+running.wait(5)
+'''
+
+
+class QueueTestCase(unittest.TestCase):
+    def setUp(self):
+        for target in ("backend.downloader.add_download", "backend.downloader.traceback.print_exc",
+                       "builtins.print"):
+            patcher = patch(target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.manager = DownloadManager()
+        self.manager.auto_resample = False
+        self.manager._download = self.fake_download
+        self.manager._embed = lambda *a: None
+        self.lock = threading.Lock()
+        self.gates, self.started, self.calls = {}, {}, []
+        self.active = self.peak = 0
+        self.failing = set()
+        self.addCleanup(self.drain)
+
+    def drain(self):
+        with self.lock:
+            for gate in self.gates.values():
+                gate.set()
+            self.gates.clear()
+        self.manager.cancel_all()
+
+    def event(self, store, name):
+        with self.lock:
+            return store.setdefault(name, threading.Event())
+
+    def hold(self, *names):
+        for name in names:
+            self.event(self.gates, name)
+
+    def release(self, name):
+        self.gates[name].set()
+
+    def fake_download(self, task, links, isrc, progress_cb):
+        with self.lock:
+            self.calls.append(task.title)
+            self.active += 1
+            self.peak = max(self.peak, self.active)
+            gate = self.gates.get(task.title)
+        self.event(self.started, task.title).set()
+        try:
+            if gate:
+                gate.wait(WAIT * 2)
+            progress_cb(1, 2)
+            if task.title in self.failing:
+                raise ValueError("boom")
+            return f"/nowhere/{task.title}.flac"
+        finally:
+            with self.lock:
+                self.active -= 1
+
+    def add(self, name, **kwargs):
+        return self.manager.add_track(title=name, **kwargs)
+
+    def add_batch(self, *names):
+        return [self.add(n, batch_id="b", batch_seq=i) for i, n in enumerate(names)]
+
+    def wait_started(self, *names):
+        for name in names:
+            self.assertTrue(self.event(self.started, name).wait(WAIT), f"{name} did not start")
+
+    def status(self, task_id):
+        return self.manager.tasks[task_id].status
+
+    def assert_status(self, task_id, expected):
+        deadline = time.time() + WAIT
+        while self.status(task_id) != expected and time.time() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(self.status(task_id), expected)
+
+
+class BatchTests(QueueTestCase):
+    def test_cancel_queued_task_in_middle(self):
+        self.manager._max_workers = 1
+        self.hold("a")
+        a, b, c = self.add_batch("a", "b", "c")
+        self.wait_started("a")
+        self.manager.cancel_task(b)
+        self.release("a")
+        self.assert_status(a, DownloadStatus.COMPLETED)
+        self.assert_status(b, DownloadStatus.CANCELLED)
+        self.assert_status(c, DownloadStatus.COMPLETED)
+
+    def test_cancel_running_task(self):
+        self.hold("a", "b")
+        a, b, c = self.add_batch("a", "b", "c")
+        self.wait_started("a", "b", "c")
+        self.manager.cancel_task(b)
+        self.release("b")
+        self.release("a")
+        self.assert_status(a, DownloadStatus.COMPLETED)
+        self.assert_status(b, DownloadStatus.CANCELLED)
+        self.assert_status(c, DownloadStatus.COMPLETED)
+
+    def test_cancel_first_sequence(self):
+        self.manager._max_workers = 1
+        self.hold("x")
+        self.add("x")
+        self.wait_started("x")
+        a, b = self.add_batch("a", "b")
+        self.manager.cancel_task(a)
+        self.release("x")
+        self.assert_status(a, DownloadStatus.CANCELLED)
+        self.assert_status(b, DownloadStatus.COMPLETED)
+
+    def test_cancelling_the_blocker_flushes_finished_tasks(self):
+        self.manager._max_workers = 1
+        self.hold("x")
+        self.add("x")
+        self.wait_started("x")
+        a = self.add("a", batch_id="b", batch_seq=0)
+        b = self.add("b", batch_id="b", batch_seq=1)
+        task = self.manager.tasks[b]
+        task.status = DownloadStatus.EMBEDDING
+        self.manager._flush_batch_completion(task)
+        self.assertEqual(self.status(b), DownloadStatus.EMBEDDING)
+        self.manager.cancel_task(a)
+        self.assertEqual(self.status(b), DownloadStatus.COMPLETED)
+
+    def test_cancel_all(self):
+        self.manager._max_workers = 2
+        self.hold("a", "b")
+        a, b, c, d = self.add_batch("a", "b", "c", "d")
+        self.wait_started("a", "b")
+        self.manager.cancel_all()
+        self.release("b")
+        self.release("a")
+        for task_id in (a, b, c, d):
+            self.assert_status(task_id, DownloadStatus.CANCELLED)
+        e = self.add("e", batch_id="b", batch_seq=4)
+        self.assert_status(e, DownloadStatus.COMPLETED)
+
+    def test_failed_task_does_not_block_batch(self):
+        self.failing.add("a")
+        self.hold("a")
+        a, b = self.add_batch("a", "b")
+        self.wait_started("a", "b")
+        self.release("a")
+        self.assert_status(a, DownloadStatus.FAILED)
+        self.assert_status(b, DownloadStatus.COMPLETED)
+
+    def test_first_task_ends_before_second_is_added(self):
+        a = self.add("a", batch_id="b", batch_seq=0)
+        self.assert_status(a, DownloadStatus.COMPLETED)
+        b = self.add("b", batch_id="b", batch_seq=1)
+        self.assert_status(b, DownloadStatus.COMPLETED)
+
+    def test_later_task_waits_for_earlier_one(self):
+        self.hold("a")
+        a, b = self.add_batch("a", "b")
+        self.wait_started("a", "b")
+        self.assert_status(b, DownloadStatus.EMBEDDING)
+        self.release("a")
+        self.assert_status(a, DownloadStatus.COMPLETED)
+        self.assert_status(b, DownloadStatus.COMPLETED)
+
+    def test_cancel_running_first_task_flushes_buffered_task(self):
+        self.hold("a")
+        a, b = self.add_batch("a", "b")
+        self.wait_started("a", "b")
+        deadline = time.time() + WAIT
+        while not self.manager._batch_buffer.get("b") and time.time() < deadline:
+            time.sleep(0.005)
+        self.manager.cancel_task(a)
+        self.release("a")
+        self.assert_status(a, DownloadStatus.CANCELLED)
+        self.assert_status(b, DownloadStatus.COMPLETED)
+
+    def test_batch_completion_notifies_without_the_lock(self):
+        free = []
+
+        def on_progress(task):
+            if task["status"] == DownloadStatus.COMPLETED:
+                acquired = self.manager._lock.acquire(timeout=0.5)
+                if acquired:
+                    self.manager._lock.release()
+                free.append(acquired)
+
+        self.manager.on_progress = on_progress
+        self.add_batch("a", "b")
+        deadline = time.time() + WAIT
+        while len(free) < 2 and time.time() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(free, [True, True])
+
+    def test_cancel_in_progress_callback_is_not_a_source_failure(self):
+        del self.manager._download
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.manager.output_dir = directory.name
+        running, gate = threading.Event(), threading.Event()
+        tried = []
+
+        def source(name):
+            def fn(directory, filename, progress_cb):
+                tried.append(name)
+                running.set()
+                gate.wait(WAIT)
+                progress_cb(1, 2)
+            return name, fn
+
+        self.manager._ordered_sources = lambda *a: [source("one"), source("two")]
+        a = self.add("a")
+        self.assertTrue(running.wait(WAIT))
+        self.manager.cancel_task(a)
+        gate.set()
+        self.assert_status(a, DownloadStatus.CANCELLED)
+        self.assertEqual(tried, ["one"])
+
+    def test_notify_runs_without_the_lock(self):
+        held = []
+        self.manager.on_progress = lambda d: held.append(self.manager._lock.locked())
+        self.manager._ensure_running = lambda: None
+        self.add_batch("a", "b")
+        self.manager.cancel_all()
+        self.assertEqual(held, [False] * 4)
+
+
+class SourceOrderTests(QueueTestCase):
+    LINKS = {"tidal_url": "t", "spotify_url": "s", "youtube_url": "y", "soundcloud_url": "c"}
+
+    def order(self, *cooling, preferred="tidal", links=LINKS):
+        for name in cooling:
+            self.manager._source_backoff_until[name] = time.time() + 60
+        self.manager.preferred_source = preferred
+        task = type("Task", (), {"requested_source": "", "title": "a", "artist": "b", "url": ""})()
+        return [n for n, _ in self.manager._ordered_sources(links, "", task)]
+
+    def test_preferred_youtube_or_soundcloud_in_cooldown_is_not_first(self):
+        self.assertEqual(self.order("youtube", preferred="youtube"),
+                         ["Tidal", "Spotify", "SoundCloud", "YouTube"])
+        self.assertEqual(self.order("soundcloud", preferred="soundcloud"),
+                         ["Tidal", "Spotify", "YouTube", "SoundCloud"])
+        self.assertEqual(self.order("soundcloud", preferred="soundcloud", links={"soundcloud_url": "c"}),
+                         ["YouTube", "SoundCloud"])
+
+    def test_youtube_in_cooldown_is_still_tried_when_alone(self):
+        self.assertEqual(self.order("youtube", preferred="youtube", links={}), ["YouTube"])
+
+    def test_preferred_in_cooldown_goes_last(self):
+        self.assertEqual(self.order("tidal"), ["Spotify", "SoundCloud", "YouTube", "Tidal"])
+
+    def test_preferred_is_first_among_cooled_down(self):
+        self.assertEqual(self.order("tidal", "spotify"), ["SoundCloud", "YouTube", "Tidal", "Spotify"])
+
+
+class WorkerTests(QueueTestCase):
+    def test_clear_completed_keeps_cancel_of_running_task(self):
+        self.hold("a")
+        a = self.add("a")
+        b = self.add("b")
+        self.wait_started("a")
+        self.assert_status(b, DownloadStatus.COMPLETED)
+        self.manager.cancel_task(a)
+        self.manager.clear_completed()
+        self.assertNotIn(b, self.manager.tasks)
+        self.release("a")
+        self.assert_status(a, DownloadStatus.CANCELLED)
+
+    def test_clear_completed_drops_ids_of_removed_tasks(self):
+        self.manager._ensure_running = lambda: None
+        self.manager.cancel_task(self.add("a"))
+        self.manager.clear_completed()
+        self.assertEqual(self.manager._cancelled_ids, set())
+
+    def test_claimed_task_is_not_claimed_again(self):
+        claimed, gate = [], threading.Event()
+        self.addCleanup(gate.set)
+
+        def process(task):
+            claimed.append(task.id)
+            gate.wait(WAIT)
+
+        self.manager._process = process
+        ids = [self.add("a"), self.add("b")]
+        deadline = time.time() + WAIT
+        while len(claimed) < 2 and time.time() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(sorted(claimed), sorted(ids))
+
+    def test_exit_finishes_running_task_and_starts_no_queued_one(self):
+        root = os.path.dirname(os.path.dirname(sys.modules[DownloadManager.__module__].__file__))
+        with tempfile.TemporaryDirectory() as out:
+            child = subprocess.run([sys.executable, "-B", "-c", EXIT_SCRIPT, root, out],
+                                   capture_output=True, text=True, timeout=8)
+        lines = [line for line in child.stderr.splitlines()
+                 if line.startswith(("started ", "completed "))]
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(lines, ["started slow", "completed slow"], child.stderr)
+
+    def test_concurrency_reaches_but_never_exceeds_max(self):
+        names = [f"t{i}" for i in range(12)]
+        self.hold(*names)
+        ids = [self.add(n) for n in names]
+        self.wait_started(*names[:5])
+        self.assertFalse(self.event(self.started, "t5").wait(0.1))
+        for name in names:
+            self.release(name)
+        for task_id in ids:
+            self.assert_status(task_id, DownloadStatus.COMPLETED)
+        self.assertEqual(self.peak, 5)
+
+    def test_slow_first_task_does_not_delay_others(self):
+        self.hold("slow")
+        slow = self.add("slow")
+        self.wait_started("slow")
+        others = [self.add(f"t{i}") for i in range(12)]
+        for task_id in others:
+            self.assert_status(task_id, DownloadStatus.COMPLETED)
+        self.assertNotEqual(self.status(slow), DownloadStatus.COMPLETED)
+
+    def test_each_task_processed_once(self):
+        names = [f"t{i}" for i in range(60)]
+        adders = [threading.Thread(target=lambda part=names[i::4]: [self.add(n) for n in part])
+                  for i in range(4)]
+        for thread in adders:
+            thread.start()
+        for thread in adders:
+            thread.join(WAIT)
+        for task_id in list(self.manager.tasks):
+            self.assert_status(task_id, DownloadStatus.COMPLETED)
+        self.assertEqual(sorted(self.calls), sorted(names))
+
+    def test_task_added_after_queue_went_idle(self):
+        self.assert_status(self.add("a"), DownloadStatus.COMPLETED)
+        deadline = time.time() + WAIT
+        while self.manager._workers and time.time() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(self.manager._workers, 0)
+        self.assert_status(self.add("b"), DownloadStatus.COMPLETED)
+
+    def test_task_added_while_workers_stop_is_not_left_behind(self):
+        real = self.manager._claim_next_task
+        late = []
+
+        def claim():
+            task = real()
+            if task is None and not late:
+                late.append(self.add("late"))
+            return task
+
+        self.manager._claim_next_task = claim
+        self.add("a")
+        deadline = time.time() + WAIT
+        while not late and time.time() < deadline:
+            time.sleep(0.005)
+        self.assert_status(late[0], DownloadStatus.COMPLETED)
+
+
+class TidalParallelTests(unittest.TestCase):
+    def setUp(self):
+        self.tidal = TidalDownloader(api_url="https://original")
+        self.gate = threading.Event()
+        self.addCleanup(self.gate.set)
+
+    def respond(self, url, **kwargs):
+        if "slow" in url:
+            self.gate.wait(WAIT)
+
+        class Response:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"url": url.split("/track/")[0] + "/file"}
+
+        return Response()
+
+    def test_returns_before_slow_gateway_ends(self):
+        self.tidal.api_pool = ["https://slow", "https://fast"]
+        self.tidal.session.get = self.respond
+        start = time.time()
+        result = self.tidal._get_download_url_parallel(1, "LOSSLESS")
+        self.assertLess(time.time() - start, 1)
+        self.assertEqual(result, ("https://fast", "https://fast/file"))
+        self.assertEqual(self.tidal.api_url, "https://original")
+
+    def test_does_not_start_pending_gateways(self):
+        self.tidal.api_pool = ["https://fast"] + [f"https://slow{i}" for i in range(11)]
+        seen = []
+        self.tidal.session.get = lambda url, **kw: (seen.append(url), self.respond(url))[1]
+        self.tidal._get_download_url_parallel(1, "LOSSLESS")
+        self.gate.set()
+        time.sleep(0.1)
+        self.assertLessEqual(len(seen), 7)
+
+
+if __name__ == "__main__":
+    unittest.main()

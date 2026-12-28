@@ -257,8 +257,9 @@ class TidalDownloader:
             raise ValueError(f"Invalid Tidal URL: {tidal_url}")
         return int(parts[1].split("?")[0].strip())
 
-    def get_download_url(self, track_id: int, quality: str = "LOSSLESS") -> str:
-        api_cleaning = self.api_url.rstrip('/')
+    def get_download_url(self, track_id: int, quality: str = "LOSSLESS",
+                         api_url: str = "") -> str:
+        api_cleaning = (api_url or self.api_url).rstrip('/')
         is_post_api = "zarz.moe" in api_cleaning or api_cleaning.endswith("/tid2")
         headers = {"User-Agent": "SpotiFLAC-Mobile/1.0" if is_post_api else self.UA}
 
@@ -295,23 +296,16 @@ class TidalDownloader:
 
         raise ValueError("No download URL in Tidal response")
 
-    def _get_download_url_from_api(self, api_url: str, track_id: int, quality: str) -> str:
-        original_api = self.api_url
-        try:
-            self.api_url = api_url
-            return self.get_download_url(track_id, quality)
-        finally:
-            self.api_url = original_api
-
     def _get_download_url_parallel(self, track_id: int, quality: str) -> tuple[str, str]:
         if not self.api_pool:
             raise ValueError("No Tidal proxy endpoints available")
         ordered_apis = [api for api in self.api_pool if api]
         errors = []
 
-        with ThreadPoolExecutor(max_workers=min(len(ordered_apis), 6)) as executor:
+        executor = ThreadPoolExecutor(max_workers=min(len(ordered_apis), 6))
+        try:
             futures = {
-                executor.submit(self._get_download_url_from_api, api, track_id, quality): api
+                executor.submit(self.get_download_url, track_id, quality, api): api
                 for api in ordered_apis
             }
             for future in as_completed(futures, timeout=self.API_TIMEOUT + 2):
@@ -320,6 +314,8 @@ class TidalDownloader:
                     return api, future.result()
                 except Exception as e:
                     errors.append(f"{api}: {e}")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
         raise ValueError(f"All Tidal APIs failed: {'; '.join(errors)}")
 
