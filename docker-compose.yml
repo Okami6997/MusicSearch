@@ -6,6 +6,7 @@ services:
       - "3000:3000"
     volumes:
       - ./music:/music
+      - songsfetch-data:/data
     environment:
       - SONGSFETCH_OUTPUT_DIR=/music
       - EVENTLET_NO_GREENDNS=yes
@@ -13,3 +14,6 @@ services:
       - 8.8.8.8
       - 8.8.4.4
     restart: unless-stopped
+
+volumes:
+  songsfetch-data:
