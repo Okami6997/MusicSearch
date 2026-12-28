@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import tempfile
 import time
 import traceback
@@ -51,6 +52,32 @@ class _CancelledError(Exception):
 _FINISHED = (DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED)
 # Seconds before each automatic retry of a failed download.
 RETRY_DELAYS = (30, 120)
+# The allowed values of the options of one download.
+OPTION_VALUES = {
+    "source": ("", "tidal", "spotify", "qobuz", "amazon", "youtube", "deezer", "soundcloud"),
+    "quality": ("LOSSLESS", "HI_RES"),
+    "format": ("original", "mp3"),
+    "resample": (True, False),
+    "lyrics": (True, False),
+    "cover": (True, False),
+    "details": (True, False),
+}
+
+
+def check_options(options) -> dict:
+    """Return the options of a request. Raise ValueError for an unknown name or value."""
+    if options is None:
+        return {}
+    if not isinstance(options, dict):
+        raise ValueError("options must be an object")
+    for name, value in options.items():
+        allowed = OPTION_VALUES.get(name)
+        if allowed is None:
+            raise ValueError(f"Unknown option: {name}")
+        # The type check keeps 1 and 0 from passing as true and false.
+        if type(value) is not type(allowed[0]) or value not in allowed:
+            raise ValueError(f"Unknown value for option {name}: {value!r}")
+    return dict(options)
 
 
 @dataclass
@@ -78,6 +105,9 @@ class DownloadTask:
     batch_seq: int = 0
     attempts: int = 0  # automatic retries so far
     retry_at: float = 0.0  # time of the next automatic retry
+    # Empty: the settings at the time of the download apply.
+    options: dict = field(default_factory=dict)
+    preferred_source: str = ""  # the setting when the options were chosen
 
     def to_dict(self) -> dict:
         return {
@@ -89,6 +119,7 @@ class DownloadTask:
             "error": self.error, "output_path": self.output_path,
             "source": self.source, "year": self.year,
             "batch_id": self.batch_id, "retry_at": self.retry_at,
+            "options": self.options,
         }
 
 
@@ -136,10 +167,23 @@ class DownloadManager:
                   total_tracks: int = 0, disc_number: int = 0,
                   total_discs: int = 0, year: str = "",
                   batch_id: str = "", batch_seq: int = 0,
-                  requested_source: str = "") -> str:
+                  requested_source: str = "",
+                  options: Optional[dict] = None) -> str:
         """Add a track to the download queue. Provide URL or ISRC."""
         task_id = str(uuid.uuid4())[:8]
+        preferred_source = ""
+        if options:
+            # A source in the options wins, also the empty one (automatic).
+            requested_source = options.get("source", requested_source)
+            # Complete them now: a later change of the settings must not change this task.
+            options = {
+                "source": "", "quality": self.quality, "format": "original",
+                "resample": self.auto_resample, "lyrics": self.embed_lyrics_flag,
+                "cover": True, "details": True, **options,
+            }
+            preferred_source = self.preferred_source
         task = DownloadTask(
+            options=options or {}, preferred_source=preferred_source,
             id=task_id, url=url, isrc=isrc,
             title=title or url or isrc, artist=artist,
             album=album, year=year, cover_url=cover_url, duration_ms=duration_ms,
@@ -546,17 +590,44 @@ class DownloadManager:
 
             print(f"[Download] Starting download for '{task.title}' — links: {links}")
             filepath = self._download(task, links, isrc, progress_cb)
-            task.error = ""
+            to_mp3 = task.options.get("format") == "mp3"
+            work_dir = os.path.dirname(filepath) if to_mp3 else ""
+            if not os.path.basename(work_dir).startswith(".download-"):
+                work_dir = ""
+            try:
+                task.error = ""
 
-            self._check_cancelled(task)
+                self._check_cancelled(task)
 
-            # Auto-resample to 192kHz/24-bit if enabled
-            # A lossy file stays as it is: a FLAC of it is larger, not better.
-            if self.auto_resample and filepath.endswith(".flac"):
-                task.status = DownloadStatus.RESAMPLING
-                self._notify(task)
-                from .resample import resample_inplace
-                filepath = resample_inplace(filepath)
+                # Auto-resample to 192kHz/24-bit if enabled
+                # A lossy file stays as it is: a FLAC of it is larger, not better.
+                resample = task.options.get("resample", self.auto_resample)
+                if resample and not to_mp3 and filepath.endswith(".flac"):
+                    task.status = DownloadStatus.RESAMPLING
+                    self._notify(task)
+                    from .resample import resample_inplace
+                    filepath = resample_inplace(filepath)
+                    self._check_cancelled(task)
+
+                quality = task.options.get("quality", self.quality)
+                if to_mp3 and not filepath.endswith(".mp3"):
+                    task.status = DownloadStatus.CONVERTING
+                    self._notify(task)
+                    from .resample import convert_to_mp3
+                    try:
+                        filepath = convert_to_mp3(filepath)
+                        quality = "320 kbps"
+                    except Exception as e:
+                        # A retry would download the file again, so keep what is there.
+                        traceback.print_exc()
+                        task.error = f"MP3 conversion failed, kept the original file: {e}"
+                    self._check_cancelled(task)
+
+                if work_dir:
+                    filepath = self._leave_work_dir(filepath, task)
+            finally:
+                if work_dir:
+                    shutil.rmtree(work_dir, ignore_errors=True)
 
             task.status = DownloadStatus.EMBEDDING
             task.progress = 100
@@ -572,7 +643,7 @@ class DownloadManager:
                 add_download({
                     "url": task.url, "title": task.title,
                     "artist": task.artist, "album": task.album,
-                    "cover_url": task.cover_url, "quality": self.quality,
+                    "cover_url": task.cover_url, "quality": quality,
                     "format": fmt, "path": filepath, "source": task.source,
                 })
             except Exception:
@@ -666,10 +737,14 @@ class DownloadManager:
         print(f"[Download] '{task.title}' — available links: Tidal={bool(links.get('tidal_url'))} Spotify={bool(links.get('spotify_url'))} Deezer={bool(links.get('deezer_url'))} Qobuz={bool(isrc)} Amazon={bool(links.get('amazon_url'))} YouTube={bool(links.get('youtube_url'))} SoundCloud={bool(links.get('soundcloud_url'))}")
         print(f"[Download] '{task.title}' — source order: {[n for n,_ in sources]}")
 
+        # An MP3 task removes its source file, so that must not be a file of the user.
+        to_mp3 = task.options.get("format") == "mp3"
         for name, fn in sources:
             print(f"[Download] '{task.title}' — trying {name}…")
+            work_dir = tempfile.mkdtemp(prefix=".download-", dir=album_dir) if to_mp3 else album_dir
+            keep = False
             try:
-                path = fn(album_dir, filename, progress_cb)
+                path = fn(work_dir, filename, progress_cb)
                 # Validate duration to reject preview/sample clips before accepting
                 if self.validate_duration and expected_sec > 0:
                     valid, err_msg = validate_download_duration(path, expected_sec)
@@ -685,9 +760,11 @@ class DownloadManager:
                         errors.append(f"{name}: {err_msg}")
                         continue
                 if not (self._has_real_title(task) and task.artist and task.album):
-                    if self._populate_task_from_embedded_metadata(path, task):
+                    # An MP3 task moves its file later, in _leave_work_dir.
+                    if self._populate_task_from_embedded_metadata(path, task) and not to_mp3:
                         path = self._move_to_task_path(path, task)
                 task.source = name
+                keep = True
                 return path
             except Exception as e:
                 # A cancel raised in progress_cb (maybe wrapped) is not a source failure.
@@ -697,6 +774,9 @@ class DownloadManager:
                 task.error = f"{name} failed, trying next source"
                 self._notify(task)
                 errors.append(f"{name}: {self._short_reason(e)}")
+            finally:
+                if to_mp3 and not keep:
+                    shutil.rmtree(work_dir, ignore_errors=True)
 
         raise ValueError("; ".join(errors) or "No source has this track")
 
@@ -709,6 +789,18 @@ class DownloadManager:
         text = re.sub(r"\s*(?:for url: ?)?https?://\S+|\w+Pool\(host=[^)]*\):? ?", "", text).strip()
         return (text or type(exc).__name__).splitlines()[0][:120]
 
+    def _leave_work_dir(self, filepath: str, task: DownloadTask) -> str:
+        """Move the file of an MP3 task to a free name in its album folder."""
+        # The lock stops two tasks from taking the same free name.
+        with self._lock:
+            if self._has_real_title(task):
+                return self._move_to_task_path(filepath, task)
+            album_dir = os.path.dirname(os.path.dirname(filepath))
+            stem, ext = os.path.splitext(os.path.basename(filepath))
+            target = YouTubeDownloader._free_path(os.path.join(album_dir, stem), ext)
+            os.replace(filepath, target)
+            return target
+
     def _ordered_sources(self, links: dict, isrc: str, task: DownloadTask):
         sources = []
         tidal_url = links.get("tidal_url", "")
@@ -718,10 +810,12 @@ class DownloadManager:
         deezer_url = links.get("deezer_url", "")
         soundcloud_url = links.get("soundcloud_url", "")
 
+        quality = task.options.get("quality", self.quality)
+
         def tidal_fn(d, f, cb):
             if not tidal_url:
                 raise ValueError("No Tidal link")
-            return self.tidal.download_track(tidal_url, d, self.quality, f, cb)
+            return self.tidal.download_track(tidal_url, d, quality, f, cb)
 
         def spotify_fn(d, f, cb):
             if not spotify_url:
@@ -731,13 +825,13 @@ class DownloadManager:
         def qobuz_fn(d, f, cb):
             if not isrc:
                 raise ValueError("No ISRC")
-            q = "27" if self.quality == "HI_RES" else "6"
+            q = "27" if quality == "HI_RES" else "6"
             return self.qobuz.download_track(isrc, d, q, f, cb)
 
         def deezer_fn(d, f, cb):
             if not deezer_url:
                 raise ValueError("No Deezer link")
-            q = "27" if self.quality == "HI_RES" else "6"
+            q = "27" if quality == "HI_RES" else "6"
             return self.deezer.download_track(
                 deezer_url=deezer_url,
                 output_dir=d,
@@ -801,7 +895,7 @@ class DownloadManager:
                 raise ValueError(f"Selected download source is unavailable: {selected[0]}")
             return [(selected[0], selected[2])]
 
-        pref = self.preferred_source.lower()
+        pref = (task.preferred_source or self.preferred_source).lower()
         preferred_fallbacks = {
             "youtube": ("YouTube", youtube_fn, bool(youtube_url or task.title and task.artist)),
             "youtube_music": ("YouTube", youtube_fn, bool(youtube_url or task.title and task.artist)),
@@ -927,7 +1021,7 @@ class DownloadManager:
         )
 
         # Fetch genre/label/year from MusicBrainz
-        if isrc:
+        if isrc and task.options.get("details", True):
             try:
                 mb = self.musicbrainz.fetch_metadata(
                     isrc, task.title, task.artist, task.album,
@@ -942,7 +1036,7 @@ class DownloadManager:
             except Exception:
                 pass
 
-        if self.embed_lyrics_flag and task.title and task.artist:
+        if task.options.get("lyrics", self.embed_lyrics_flag) and task.title and task.artist:
             try:
                 lr = self.lyrics.fetch(task.title, task.artist, task.album)
                 if lr.get("found"):
@@ -951,7 +1045,7 @@ class DownloadManager:
                 pass
 
         cover_path = ""
-        if task.cover_url:
+        if task.cover_url and task.options.get("cover", True):
             try:
                 cover_path = os.path.join(
                     tempfile.gettempdir(), f"sf_cover_{task.id}.jpg")

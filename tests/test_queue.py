@@ -272,7 +272,7 @@ class SourceOrderTests(QueueTestCase):
         for name in cooling:
             self.manager._source_backoff_until[name] = time.time() + 60
         self.manager.preferred_source = preferred
-        task = type("Task", (), {"requested_source": "", "title": "a", "artist": "b", "url": ""})()
+        task = DownloadTask(title="a", artist="b")
         return [n for n, _ in self.manager._ordered_sources(links, "", task)]
 
     def test_preferred_youtube_or_soundcloud_in_cooldown_is_not_first(self):

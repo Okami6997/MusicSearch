@@ -71,15 +71,18 @@ function load() {
     const player = fakePlayer();
     const toasts = [];
     const window = {};
-    const closeModal = SOURCE.match(/^    window\.sfCloseSectionModal = [\s\S]*?^    \};$/m)[0];
-    vm.runInNewContext(SECTION + closeModal, {
+    const closeModal = SOURCE.match(/^    window\.sfCloseDetailModal = [\s\S]*?^    \};$/m)[0];
+    const resetRows = SOURCE.match(/^    function _resetResultRows\([\s\S]*?^    \}$/m)[0];
+    const context = vm.createContext({
         window, toast: (m) => toasts.push(m), escJs: String,
         document: { getElementById: () => player, body: { style: {} } },
-        $: () => ({ classList: { add() {} } }), _sectionModalObserver: null,
+        $: () => ({}), closeDialog() {}, _unwatchSentinel() {}, RESULT_PAGE_SIZE: 50,
     });
+    vm.runInContext(SECTION + closeModal + resetRows, context);
     return {
         player, toasts, click: (url, btn) => window.sfTogglePreview(url, btn),
-        closeModal: () => window.sfCloseSectionModal(),
+        closeModal: () => window.sfCloseDetailModal(),
+        resetRows: () => context._resetResultRows(),
     };
 }
 
@@ -204,9 +207,9 @@ test("the button returns to its first state at the end", async () => {
     assert.deepStrictEqual(toasts, []);
 });
 
-test("closing the section modal stops a playing or loading preview", async () => {
-    for (const loaded of [true, false]) {
-        const { player, toasts, click, closeModal } = load();
+test("closing the album dialog or clearing the result list stops a preview", async () => {
+    for (const [loaded, method] of [[true, "closeModal"], [false, "closeModal"], [true, "resetRows"], [false, "resetRows"]]) {
+        const { player, toasts, click, [method]: closeModal } = load();
         const a = button();
         closeModal();
         click("a", a);

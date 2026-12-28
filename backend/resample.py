@@ -4,6 +4,8 @@ import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from .youtube import YouTubeDownloader
+
 
 def _build_folder_label(sample_rate: str, bit_depth: str) -> str:
     parts = []
@@ -97,6 +99,27 @@ def resample_inplace(path: str, sample_rate: str = "192000",
     if out_path != path and os.path.exists(path):
         os.remove(path)
 
+    return out_path
+
+
+def convert_to_mp3(path: str) -> str:
+    """Replace a downloaded file with a 320 kbit/s MP3. An error keeps the file."""
+    tmp_path = path + ".tmp.mp3"
+    args = ["ffmpeg", "-i", path, "-y", "-vn", "-c:a", "libmp3lame", "-b:a", "320k",
+            "-map_metadata", "0"]
+    # Opus keeps its tags in the audio stream.
+    if path.lower().endswith((".opus", ".ogg")):
+        args += ["-map_metadata:g", "0:s:0"]
+    try:
+        r = subprocess.run(args + [tmp_path], capture_output=True, timeout=600)
+        if r.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed: {r.stderr.decode(errors='replace')[-500:]}")
+        out_path = YouTubeDownloader._free_path(os.path.splitext(path)[0], ".mp3")
+        os.replace(tmp_path, out_path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    os.remove(path)
     return out_path
 
 

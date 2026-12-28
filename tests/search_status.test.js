@@ -15,10 +15,10 @@ function extract(name) {
     return match ? match[0] : "";
 }
 
-const FUNCTIONS = ["_isSectionEnabled", "_normalizeServiceKey", "_isServiceEnabled", "_applyServiceFiltersToTracks",
-    "_applyServiceFiltersToItems", "_dedupeKey", "_mergeUnique", "_composeMergedTracks", "_rerenderSearchFromState",
-    "doSearch", "_applyPartialResults", "_renderIncrementalSearchResults", "renderSearchResults",
-    "_renderUnavailable", "showLoading", "showEmpty", "hideAll"];
+const FUNCTIONS = ["_isSectionEnabled", "_normalizeServiceKey", "_isServiceEnabled", "_applyServiceFiltersToItems",
+    "_dedupeKey", "_mergeUnique", "_composeMergedTracks", "_rerenderSearchFromState", "doSearch",
+    "_applyPartialResults", "_visibleResults", "_resetResultRows", "_renderResults", "_renderUnavailable",
+    "showLoading", "showFailure", "hideAll"];
 
 const TASKS = ["qobuz_tracks", "qobuz_artists", "qobuz_albums", "youtube_tracks", "spotify_tracks", "amazon_tracks",
     "deezer_tracks", "deezer_albums", "soundcloud_tracks", "tidal_tracks", "itunes_tracks", "itunes_artists", "itunes_albums"];
@@ -32,6 +32,7 @@ function element() {
     const classes = new Set(["hidden"]);
     return {
         innerHTML: "", textContent: "",
+        setAttribute() {}, insertAdjacentHTML(_, html) { this.innerHTML += html; },
         classList: {
             add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c),
             toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)),
@@ -46,20 +47,26 @@ function load() {
         return elements.get(selector);
     };
     let reply;
+    const delays = [];
     const context = vm.createContext({
-        $, window: { sfCloseSectionModal() {} }, loading: $("#loading"), empty: $("#empty"), searchFilters: null,
-        socket: { on() {}, off() {} }, toast() {},
-        fetch: async () => ({ json: async () => reply }),
-        _getSearchQuery: () => "q", _getAdvancedParams: () => "", _unwatchSentinel() {},
-        _renderArtistsSection: () => "artists", _renderAlbumsSection: () => "albums", _renderTracksSection: () => "tracks",
-        _chevronSvg: "",
-        _searchState: null, _latestSearchPayload: null, searchPagination: {},
+        $, window: {}, loading: $("#loading"), empty: $("#empty"),
+        socket: { on() {}, off() {} }, toast() {}, esc: String,
+        fetch: async () => {
+            const mine = reply, wait = delays.shift() || 0;
+            await new Promise((resolve) => setTimeout(resolve, wait));
+            return { json: async () => mine };
+        },
+        _getSearchQuery: () => "q", _getAdvancedParams: () => "",
+        _stopPreview() {}, _watchSentinel() {}, _unwatchSentinel() {},
+        _renderTrackRow: () => "track", _renderArtistRow: () => "artist", _renderAlbumRow: () => "album",
+        RESULT_PAGE_SIZE: 50, RESULT_KINDS: ["tracks", "artists", "albums"], _resultTab: "tracks",
+        _resultLimit: 50, _resultDrawn: 0, _searchSeq: 0, _searching: false, _latestSearchPayload: null,
         _searchFilters: { sections: { tracks: true, artists: true, albums: true }, services: {} },
     });
     vm.runInContext(FUNCTIONS.map(extract).join("\n"), context);
     return {
         context, $,
-        search(data) { reply = data; return context.doSearch(); },
+        search(data, delay) { reply = data; delays.push(delay); return context.doSearch(); },
         // Same steps as the Apply button.
         filter(services) {
             context._searchFilters.services = services;
@@ -134,4 +141,9 @@ test("a new search does not keep the line of the old one", async () => {
     await app.search({ error: "boom" });
     app.filter({});
     assert.strictEqual(app.line(), "", "Apply after a failed search");
+
+    const older = app.search({ ...found, source_status: statuses("tidal_tracks") }, 20);
+    const newer = app.search({ ...found, source_status: statuses("spotify_tracks") });
+    await Promise.all([newer, older]);
+    assert.strictEqual(app.line(), "Not available: Spotify", "a late answer of the older search");
 });

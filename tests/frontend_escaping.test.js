@@ -17,7 +17,11 @@ function extract(name, optional) {
     return match ? match[0] : "";
 }
 
-const HELPERS = ["esc", "escJs", "serviceBadge", "fmtDuration", "fmtSize", "previewBtn"];
+const HELPERS = ["esc", "escJs", "serviceBadge", "fmtDuration", "fmtSize", "previewBtn",
+    "coverImg", "_plural", "_optionsBtn", "_trackButtons"];
+const FILES = ["renderFileRow", "renderFileMetaSummary", "fileFormat", "emptyState"];
+const QUEUE = ["renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText"];
+const FOLDERS = { files: { input: "#files-path", list: "#files-list" }, analysis: { input: "#analysis-path", list: "#analysis-files" }, resample: { input: "#resample-dir", list: "#resample-files" } };
 
 function load(names, globals = {}) {
     const elements = new Map();
@@ -44,7 +48,8 @@ function load(names, globals = {}) {
     const context = vm.createContext({
         $, $$: () => [], document, window: {}, URL, URLSearchParams,
         toast(message) { throw new Error(`toast: ${message}`); },
-        hideAll() {}, updateFileButtonStates() {}, _watchSentinel() {}, _unwatchSentinel() {},
+        NO_COVER: "data:,", _stopPreview() {},
+        hideAll() {}, updateFileButtonStates() {}, _watchSentinel() {}, _unwatchSentinel() {}, openDialog() {},
         ...globals,
     });
     const code = [
@@ -90,6 +95,20 @@ const TITLES = [
     "Party 🎉🔥",
 ];
 
+const COLLECTION = ["renderAlbumResults", "renderPlaylistResults", "renderResolveResults",
+    "_linkHead", "_renderCollection", "_collectionActions", "_renderAlbumTrackRow"];
+
+// Run the callback of an options button, as sfWithOptions does after the user chose.
+const OPTIONS = { quality: "x" };
+function withOptions({ fn, args: [title, callback] }) {
+    assert.strictEqual(fn, "sfWithOptions");
+    const calls = [];
+    const realm = callback.constructor("return this")();
+    realm.window = new Proxy({}, { get: (_, name) => (...args) => calls.push({ fn: name, args: [...args] }) });
+    callback(OPTIONS);
+    return { title, ...calls[0] };
+}
+
 const track = (s) => ({
     url: s, isrc: s, title: s, artist: s, album: s, cover_url: s, year: s,
     duration_ms: 1000, track_number: 2, total_tracks: 3, disc_number: 1, preview_url: s,
@@ -106,18 +125,24 @@ test("escJs round trips through HTML parse then JS parse", () => {
 });
 
 test("search result rows pass values to their handlers unchanged", () => {
-    const { context } = load(["_renderTrackRow", "_renderArtistRow", "_renderAlbumRow"]);
+    const app = load(["_renderTrackRow", "_renderArtistRow", "_renderAlbumRow", "renderRecent"]);
+    const { context, $ } = app;
     for (const s of TITLES) {
-        const [preview, download] = clicks(context._renderTrackRow(track(s), "qobuz"));
+        const [preview, download, options] = clicks(context._renderTrackRow(track(s), "qobuz"));
         assert.deepStrictEqual(preview.args, [s]);
         assert.deepStrictEqual(download.args, downloadArgs(s));
+        assert.deepStrictEqual(withOptions(options), { title: s, fn: "sfDownload", args: [...downloadArgs(s), "", OPTIONS] });
 
         const [artist] = clicks(context._renderArtistRow({ id: s, source: s, name: s, image_url: s }, "qobuz"));
         assert.deepStrictEqual(artist.args, ["artist", s, s, s, "", s]);
 
-        const [view, get] = clicks(context._renderAlbumRow(album(s), "qobuz"));
+        const [view, get, more] = clicks(context._renderAlbumRow(album(s), "qobuz"));
         assert.deepStrictEqual(view.args, ["album", s, s, s, s, s]);
         assert.deepStrictEqual(get.args, [s, s, s, s, s]);
+        assert.deepStrictEqual(withOptions(more), { title: s, fn: "sfDownloadAlbum", args: [s, s, s, s, s, OPTIONS] });
+
+        context.renderRecent([{ artist: s, album: s, title: s, cover_url: s }]);
+        assert.deepStrictEqual(clicks($("#recent-list").innerHTML)[0].args, [s, s, s]);
     }
 });
 
@@ -128,35 +153,33 @@ test("numeric album and artist ids still work", () => {
 });
 
 test("detail modal rows pass values to their handlers unchanged", () => {
-    const { context } = load(["renderExpandItems"]);
+    const { context } = load(["renderExpandItems", "_renderAlbumTrackRow"]);
     for (const s of TITLES) {
-        const [download] = clicks(context.renderExpandItems("album", [track(s)], "qobuz"));
+        const [preview, download, options] = clicks(context.renderExpandItems("album", [track(s)], "qobuz"));
+        assert.deepStrictEqual(preview.args, [s]);
         assert.deepStrictEqual(download.args, downloadArgs(s));
+        assert.deepStrictEqual(withOptions(options).args, [...downloadArgs(s), "", OPTIONS]);
         const [view, get] = clicks(context.renderExpandItems("artist", [album(s)], "qobuz"));
         assert.deepStrictEqual(view.args, ["album", s, s, s, s, s]);
         assert.deepStrictEqual(get.args, [s, s, s, s, s]);
     }
 });
 
-test("resolved album, playlist and URL views pass values to their handlers unchanged", () => {
-    const app = load(["renderAlbumResults", "renderPlaylistResults", "renderResolveResults"]);
-    const actions = () => app.$("#resolve-actions").innerHTML;
+test("resolved album and playlist views pass values to their handlers unchanged", () => {
+    const app = load(COLLECTION);
+    const actions = () => app.$("#resolve-results").innerHTML;
     for (const s of TITLES) {
         for (const render of ["renderAlbumResults", "renderPlaylistResults"]) {
             app.context[render]("u", { tracks: [track(s)] }, {});
-            assert.deepStrictEqual(clicks(actions())[1].args, downloadArgs(s), render);
+            assert.deepStrictEqual(clicks(actions())[3].args, downloadArgs(s), render);
         }
-        app.context.renderResolveResults(s, { parsed: { type: "playlist", platform: "spotify" } });
-        assert.deepStrictEqual(clicks(actions())[0].args, [s, "spotify"]);
-        app.context.renderResolveResults("u", { parsed: { type: "album", id: s, platform: s }, album: s, artist: s });
-        assert.deepStrictEqual(clicks(actions())[0].args, [s, s || "qobuz", s, s, ""]);
     }
 });
 
 test("file, queue and schedule handlers receive values unchanged", () => {
-    const app = load(["renderFileRow", "renderFileMetaSummary", "renderQueue", "statusText", "renderResampleSchedules"]);
+    const app = load([...FILES, ...QUEUE, "renderResampleSchedules"]);
     for (const s of TITLES) {
-        assert.deepStrictEqual(clicks(app.context.renderFileRow({ path: s, name: s, size: 1 }, 0))[0].args, [s]);
+        assert.deepStrictEqual(clicks(app.context.renderFileRow({ path: s, name: s, size: 1 }))[0].args, [s]);
 
         app.context.queueData = [{ id: s, status: "queued", title: s }];
         app.context.renderQueue();
@@ -169,7 +192,7 @@ test("file, queue and schedule handlers receive values unchanged", () => {
 });
 
 test("unquoted numeric handler arguments are always numbers", () => {
-    const app = load(["_renderTrackRow", "renderExpandItems", "renderAlbumResults", "renderPlaylistResults"]);
+    const app = load(["_renderTrackRow", "renderExpandItems", ...COLLECTION]);
     const evil = "0);pwn();//";
     const bad = { ...track("t"), preview_url: "", duration_ms: evil, track_number: {}, total_tracks: "12", disc_number: null };
     const expected = [0, 0, 12, 0];
@@ -178,7 +201,7 @@ test("unquoted numeric handler arguments are always numbers", () => {
     check(app.context.renderExpandItems("album", [bad], "qobuz"), 0);
     for (const render of ["renderAlbumResults", "renderPlaylistResults"]) {
         app.context[render]("u", { tracks: [bad] }, {});
-        check(app.$("#resolve-actions").innerHTML, 1);
+        check(app.$("#resolve-results").innerHTML, 2);
     }
 });
 
@@ -189,9 +212,9 @@ const clean = (html, where) => {
 };
 
 test("synchronous renderers escape every field", () => {
-    const app = load(["_renderTrackRow", "_renderArtistRow", "_renderAlbumRow", "renderExpandItems",
-        "renderFileRow", "renderFileMetaSummary", "renderAnalysisResults", "renderResampleSchedules",
-        "renderQueue", "statusText", "renderProviderHealth", "formatRetryAfter"]);
+    const app = load(["_renderTrackRow", "_renderArtistRow", "_renderAlbumRow", "renderExpandItems", "_renderAlbumTrackRow",
+        ...FILES, "renderAnalysisResults", "resultTable", "renderResampleResults", "renderResampleSchedules",
+        ...QUEUE, "renderProviderHealth", "formatRetryAfter", "jsNum", "renderRecent"]);
     const c = app.context;
     const all = (keys) => Object.fromEntries(keys.split(" ").map((k) => [k, EVIL]));
     const t = all("url isrc title artist album cover_url year duration_ms track_number total_tracks disc_number preview_url service sample_rate bit_depth hires");
@@ -199,15 +222,24 @@ test("synchronous renderers escape every field", () => {
     clean(c._renderArtistRow(all("id source name image_url albums_count service"), "qobuz"), "artist row");
     const al = all("id source title artist cover_url tracks_count release_date service");
     clean(c._renderAlbumRow(al, "qobuz"), "album row");
+    c.renderRecent([t]);
+    clean(app.$("#recent-list").innerHTML, "recent downloads");
     clean(c.renderExpandItems("album", [t], "qobuz"), "album detail");
     clean(c.renderExpandItems("artist", [al], "qobuz"), "artist detail");
-    clean(c.renderFileRow({ path: EVIL, name: EVIL, size: 1, metadata: all("artist title album year"), matched_fields: [EVIL] }, 0), "file row");
+    clean(c.renderFileRow({ path: EVIL, name: EVIL, size: 1, sample_rate: EVIL, metadata: all("artist title album year"), matched_fields: [EVIL] }), "file row");
 
     c.renderAnalysisResults([
         { file_path: EVIL, error: EVIL },
-        { ...all("file_name codec sample_rate bit_depth channels duration"), file_size: 1 },
+        { ...all("file_name codec sample_rate bits_per_sample channels duration file_size") },
     ]);
     clean(app.$("#analysis-results").innerHTML, "analysis table");
+
+    c.renderResampleResults([
+        { input_file: EVIL, success: true, original_deleted: true, delete_error: EVIL },
+        { input_file: EVIL, skipped: true, skip_reason: EVIL },
+        { input_file: EVIL, error: EVIL },
+    ]);
+    clean(app.$("#resample-result").innerHTML, "conversion results");
 
     c.scheduledResampleJobs = [{ ...all("id name status error"), files: { length: EVIL } }];
     c.renderResampleSchedules();
@@ -223,32 +255,35 @@ test("synchronous renderers escape every field", () => {
     clean(app.$("#provider-health-list").innerHTML, "provider health");
 });
 
-test("link views and analysis lists escape every field", () => {
-    const app = load(["renderAlbumResults", "renderPlaylistResults", "renderResolveResults",
-        "renderAnalysisFiles", "appendAnalysisFiles"], { analysisState: { hasMore: false } });
+test("link views and file lists escape every field", () => {
+    const app = load([...COLLECTION,
+        "showFiles", "updateSelection", "getSelectedFiles", ...FILES],
+    { folders: FOLDERS, fileState: { analysis: { files: [] }, files: { files: [] } } });
     const c = app.context;
     const html = (selector) => app.$(selector).innerHTML;
     const evilTrack = track(EVIL);
 
     for (const render of ["renderAlbumResults", "renderPlaylistResults"]) {
         c[render]("u", { tracks: [evilTrack], platform: EVIL }, {});
-        clean(html("#resolve-actions"), render);
+        clean(html("#resolve-results"), render);
     }
 
-    const keys = "isrc title artist album metadata_error tidal_url spotify_url amazon_url deezer_url youtube_url soundcloud_url apple_url";
+    const keys = "isrc title artist album cover_url metadata_error tidal_url spotify_url amazon_url deezer_url youtube_url soundcloud_url apple_url";
     c.renderResolveResults("u", Object.fromEntries(keys.split(" ").map((k) => [k, EVIL])));
-    clean(html("#platform-list"), "platform list");
-    clean(html("#resolve-actions"), "resolved track");
+    clean(html("#resolve-results"), "resolved track");
 
-    c.renderAnalysisFiles([{ name: EVIL, size: 1 }]);
-    clean(html("#analysis-files"), "analysis list");
-    app.$("#analysis-files").innerHTML = "";
-    c.appendAnalysisFiles([{ name: EVIL, size: 1 }], 0);
-    clean(html("#analysis-files"), "analysis list, next page");
+    for (const page of ["files", "analysis"]) {
+        c.showFiles(page, [{ path: EVIL, name: EVIL, size: 1 }]);
+        clean(html(FOLDERS[page].list), "file list");
+        app.$(FOLDERS[page].list).innerHTML = "";
+        c.showFiles(page, [{ path: EVIL, name: EVIL, size: 1 }], { append: true });
+        clean(html(FOLDERS[page].list), "file list, next page");
+    }
 });
 
 test("detail modal escapes the error text", async () => {
     const app = load(["sfOpenDetailModal"], {
+        _detailSeq: 0,
         fetch: async () => ({ json: async () => ({ error: EVIL }) }),
         toast() {},
     });
@@ -266,21 +301,21 @@ test("renderers that fetch escape every field", async () => {
         "/api/history/downloads": [all("cover_url title url artist source path quality format")],
         "/api/history/operations": [{ operation: EVIL, details: EVIL, files: "[]" }],
     };
-    const app = load(["sfShowFileMeta", "previewRename", "loadResampleFiles", "loadMoreResampleFiles", "loadHistory"], {
+    const app = load(["sfShowFileMeta", "previewRename", "loadFolder", "loadFolderPage", "addAudioInfo", "showFiles",
+        ...FILES, "loadHistory", "historyFormat"], {
         fetch: async (url) => ({ json: async () => replies[url.split("?")[0]] }),
-        getSelectedFiles: () => ["f"],
-        resampleState: { path: "p", offset: 0, loading: false, hasMore: false },
-        resampleFiles: [],
+        getSelectedFiles: () => ["f"], updateSelection() {},
+        folders: FOLDERS, fileState: { resample: {} }, URLSearchParams,
     });
     app.$("#resample-dir").value = "d";
     await app.run("window.sfShowFileMeta('p')");
     clean(app.$("#file-detail").innerHTML, "file detail");
     await app.context.previewRename();
     clean(app.$("#rename-preview").innerHTML, "rename preview");
-    await app.context.loadResampleFiles();
+    await app.context.loadFolder("resample");
     clean(app.$("#resample-files").innerHTML, "resample list");
     app.$("#resample-files").innerHTML = "";
-    await app.context.loadMoreResampleFiles();
+    await app.context.loadFolderPage("resample");
     clean(app.$("#resample-files").innerHTML, "resample list, next page");
     await app.context.loadHistory();
     clean(app.$("#history-list").innerHTML, "history");
