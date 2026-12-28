@@ -1,6 +1,6 @@
 # MusicSearch
 
-A web-based music search and download application. Search or paste any music platform URL, then download audio from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, Monochrome, slsknet.org, YouTube Music, or SoundCloud with embedded metadata, cover art, lyrics, and genre info — optimized for Navidrome and Lidarr compatibility.
+A web-based music search and download application. Search or paste any music platform URL, then download audio from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, YouTube Music, or SoundCloud with embedded metadata, cover art, lyrics, and genre info — optimized for Navidrome and Lidarr compatibility.
 
 > **Note:** Apple Music is not available as a download source. See [Limitations](#limitations) below.
 
@@ -11,9 +11,9 @@ A web-based music search and download application. Search or paste any music pla
 - **Search Source Toggles** — Show/hide result sections (Tracks, Artists, Albums) and individual services (Qobuz, Apple Music, YouTube, Deezer, SoundCloud, Tidal, Spotify, Amazon) using the filter modal in the Search UI
 - **Section Modals** — Clicking a section heading (Tracks, Artists, Albums) opens a full-screen modal with infinite scroll for browsing large result sets without clipping or layout constraints
 - **Album/Artist Detail Modal** — "View" button on album and artist rows opens a stacking detail modal with cover art, metadata, and track listing; artist expand includes per-album "View" buttons for drilling into track lists
-- **URL Resolve** — Paste any music URL (Tidal, Amazon, Deezer, Qobuz, Apple Music, Pandora, Monochrome, slsknet.org, YouTube Music, Soundcloud), including `on.soundcloud.com` short links, to find cross-platform links via SongLink and retrieve provider metadata where supported
-- **Album & Playlist Expansion** — Paste an album or playlist URL from Spotify, YouTube Music, Amazon Music, Apple Music, or SoundCloud and expand it into individual tracks with a single-click "Download All" batch action
-- **Multi-Source Download** — Downloads from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, Monochrome, slsknet.org, YouTube Music, and SoundCloud with automatic failover; the configured preferred source is attempted first, while a source explicitly selected on the URL resolution screen is used exclusively
+- **URL Resolve** — Paste any music URL (Tidal, Amazon, Deezer, Qobuz, Apple Music, Pandora, YouTube Music, Soundcloud), including `on.soundcloud.com` short links, to retrieve provider metadata where supported. Monochrome and slsknet.org links are recognised only. Cross-platform links from SongLink are not available (see [Limitations](#limitations))
+- **Album & Playlist Expansion** — Paste an album or playlist URL from Spotify, YouTube Music, Apple Music, or SoundCloud and expand it into individual tracks with a single-click "Download All" batch action
+- **Multi-Source Download** — Downloads from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, YouTube Music, and SoundCloud with automatic failover; the configured preferred source is attempted first (after the healthy sources while it is in cooldown), while a source explicitly selected on the URL resolution screen is used exclusively
 - **Provider health and cooldown** — The queue detects failing services, backs them off temporarily, and shows retry timing and last-error info directly in the queue panel.
 - **Qobuz/Deezer Resolver Fallbacks** — Download resolvers use multiple provider endpoints with quality fallback for more resilient FLAC retrieval when a single upstream API is unavailable
 - **Lossless Audio** — FLAC (16-bit and 24-bit Hi-Res) from Tidal/Qobuz/Amazon; MP3 320kbps via yt-dlp from YouTube Music, using player clients with extractable audio formats
@@ -46,7 +46,9 @@ pip install -r requirements.txt
 python app.py
 ```
 
-Open http://localhost:3000 in your browser.
+Open http://localhost:4000 in your browser. Docker uses port 3000.
+
+`python app.py` accepts connections from this computer only. Set `SONGSFETCH_HOST=0.0.0.0` to open it to the network. Read [Security](#security) first.
 
 ## Docker
 
@@ -62,7 +64,20 @@ docker compose up --build
 docker buildx build --platform linux/amd64,linux/arm64 -t musicsearch:latest .
 ```
 
-Downloaded music is saved to the `./music` directory (or `/music` inside the container).
+Downloaded music is saved to the `./music` directory (or `/music` inside the container). History, settings and the gateway list are saved in the named volume `songsfetch-data` (`/data` inside the container).
+
+### Upgrade an existing container
+
+The `songsfetch-data` volume starts empty. To keep the data of an existing container, copy it out before the upgrade. Keep the copy outside the repository, or the image build includes it. Then put the copy into the new container. The app runs there as the user `songsfetch`, so give that user the copied files.
+
+```bash
+docker compose stop
+docker cp songsfetch:/data ../songsfetch-data-backup
+docker compose up --no-start --build
+docker cp ../songsfetch-data-backup/. songsfetch:/data
+docker compose run --rm --no-deps --user root songsfetch chown -R songsfetch:songsfetch /data
+docker compose up -d
+```
 
 ## Configuration
 
@@ -70,18 +85,36 @@ Settings are available via the web UI (gear icon):
 
 | Setting | Options | Default |
 |---------|---------|---------|
-| Download Directory | Any writable path | `~/Music/SongsFetch` |
-| Preferred Source | Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, Monochrome, slsknet.org, YouTube Music, SoundCloud | Tidal |
+| Download Directory | Any writable path | `SONGSFETCH_OUTPUT_DIR`, or `~/Music/SongsFetch` |
+| Preferred Source | Tidal, Spotify, Qobuz, Amazon Music, YouTube Music, Deezer, SoundCloud | Tidal |
 | Quality | Lossless (16-bit), Hi-Res (24-bit) | Lossless |
 | Embed Lyrics | On/Off | On |
 | Auto-Resample | On/Off | On |
+
+### Environment Variables
+
+| Variable | Effect |
+|----------|--------|
+| `SONGSFETCH_OUTPUT_DIR` | Default download directory. A directory saved in Settings has priority. |
+| `SONGSFETCH_DATA_DIR` | Directory for history, settings and the gateway list. Docker sets `/data`. Without it, settings and the gateway list stay next to `app.py`, and history goes to the first writable of `SONGSFETCH_OUTPUT_DIR`, `~/.songsfetch` and `/tmp/songsfetch`. |
+| `SONGSFETCH_HOST` | Address for `python app.py`. The default is `127.0.0.1`. Docker does not use it. |
+| `FLASK_DEBUG` | `1` switches on debug mode for `python app.py`, with the reloader and the Werkzeug debugger. The debugger can run code, so do not use it with `SONGSFETCH_HOST=0.0.0.0`. |
+| `QOBUZ_AUTH_TOKEN` | Your Qobuz user token, for direct Qobuz requests. |
+| `AMAZON_DEBUG_KEY` | Replaces the built-in value that one Amazon gateway needs. |
+
+The sections below describe the proxy and webhook variables.
+
+## Security
+
+The app has no login. It refuses write requests and socket connections from other origins, but anyone who can reach the port can use it. Do not expose it to the internet. DNS rebinding is not covered. Docker publishes port 3000 on all network interfaces. A reverse proxy must pass the original host name and port (`Host` or `X-Forwarded-Host`). With HTTPS, it must also send `X-Forwarded-Proto: https`, or live progress does not work.
 
 ### Proxy Configuration
 
 To route API queries and download traffic through a custom or local proxy (such as Cloudflare Warp), configure the environment variables prior to start-up or directly in your `docker-compose.yml` configuration:
 
 - `WARP_PROXY` — Principal proxy endpoint (e.g. `http://127.0.0.1:40000`, `socks5h://127.0.0.1:1080`).
-- `ALL_PROXY` — Fallback proxy endpoint mapped if `WARP_PROXY` is not defined.
+- `SONGSFETCH_PROXY` — Used if `WARP_PROXY` is not defined.
+- `ALL_PROXY` — Fallback proxy endpoint mapped if `WARP_PROXY` and `SONGSFETCH_PROXY` are not defined.
 
 #### Environment Setup Example
 
@@ -102,7 +135,11 @@ All provider proxy endpoints, including local fallback pools, are stored in
 `.upstream-proxy-registry.json`. Provider clients read their endpoint
 properties from that file at startup; refreshes update the file atomically and
 hot-reload the clients. The **Sync Proxies Now** button in Settings uses the
-same refresh path.
+same refresh path, and shows an error when the refresh fails.
+
+The committed file is the start copy. With `SONGSFETCH_DATA_DIR`, the app writes
+updates to that directory and keeps the committed file unchanged. The app uses
+the newest copy. The fallback pools always come from the committed file.
 
 Manual refresh endpoint:
 
@@ -153,7 +190,7 @@ Configure the external webhook payload URL as:
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/search?q=...` | Search catalog (title/artist/ISRC); optional `track`, `artist`, `album` params for advanced search |
-| GET | `/api/resolve?url=...` | Resolve any music URL via SongLink |
+| GET | `/api/resolve?url=...` | Resolve a music URL (see [Limitations](#limitations) for SongLink) |
 | GET | `/api/availability?url=...` | Check platform availability |
 | GET | `/api/lyrics?track=...&artist=...` | Fetch lyrics from LRCLIB |
 | GET | `/api/musicbrainz?isrc=...` | Look up genre/label/year by ISRC |
@@ -182,6 +219,21 @@ Configure the external webhook payload URL as:
 | GET | `/api/history/operations` | Get operation history (resample, analyze, rename) |
 | POST | `/api/history/operations/clear` | Clear operation history |
 | GET/POST | `/api/settings` | Get/update settings |
+| GET | `/api/search/expand?kind=...&source=...&id=...` | List the tracks of an album, or the albums of an artist |
+| GET | `/api/providers/health` | Get the status, cooldown and last error of each provider |
+| POST | `/api/queue/cancel/<task_id>` | Cancel one download |
+| POST | `/api/queue/cancel-all` | Cancel all queued and active downloads |
+| GET | `/api/resample/schedule` | List scheduled resample jobs |
+| POST | `/api/resample/schedule` | Schedule a resample job (kept in memory until restart) |
+| DELETE | `/api/resample/schedule/<job_id>` | Delete a scheduled job that is not running |
+| GET | `/api/files/search?path=...&q=...` | Search audio files by name or by `title`, `artist`, `album`, `album_artist`, `year` |
+| POST | `/api/files/delete` | Delete files (audio files only) |
+| GET | `/api/history/fetches` | Get the history of resolved URLs |
+| POST | `/api/history/fetches/clear` | Clear the history of resolved URLs |
+| GET | `/api/check-update` | Check PyPI for a newer version |
+| GET | `/api/health` | Health check |
+| POST | `/api/proxies/dispatch` | Refresh the gateway list (same work as `/api/proxies/refresh`) |
+| POST | `/api/proxies/github-dispatch` | Trigger the GitHub sync workflow by hand |
 
 ## Project Structure
 
@@ -204,9 +256,23 @@ MusicSearch/
 │   ├── musicbrainz.py      # MusicBrainz genre/label/year lookup
 │   ├── analysis.py         # Audio analysis (FFprobe)
 │   ├── resample.py         # Audio resampling (FFmpeg)
-│   ├── filemanager.py      # File listing, metadata reading, batch rename
+│   ├── filemanager.py      # File listing, metadata reading, batch rename, delete
 │   ├── history.py          # Download & operation history (SQLite)
-│   └── downloader.py       # Download orchestrator & queue
+│   ├── downloader.py       # Download orchestrator & queue
+│   ├── applemusic.py       # iTunes metadata, album and playlist expansion
+│   ├── deezer.py           # Deezer search client + downloader
+│   ├── pandora.py          # Pandora downloader
+│   ├── soundcloud.py       # SoundCloud search and set expansion
+│   ├── proxy_config.py     # Outbound proxy settings
+│   └── upstream_proxy_registry.py  # Gateway list load, refresh and cache
+├── scripts/
+│   └── sync_upstream_proxies.py    # Updates the committed gateway list
+├── tests/
+│   ├── test_api.py                 # HTTP API, origin check, settings
+│   ├── test_provider_support.py    # Providers, URL parsing, rename
+│   ├── test_queue.py               # Download queue
+│   ├── test_registry.py            # Gateway list
+│   └── frontend_escaping.test.js   # HTML and JavaScript escaping
 ├── templates/
 │   └── index.html          # Web UI
 └── static/
@@ -214,13 +280,32 @@ MusicSearch/
     └── js/app.js           # Frontend JavaScript
 ```
 
+## Tests
+
+Importing `app.py` starts the provider clients. A plain test run can therefore contact third-party gateways and rewrite `.upstream-proxy-registry.json`. Set both directories to temporary folders to keep the committed file unchanged. The run can still use the network.
+
+```bash
+SONGSFETCH_DATA_DIR="$(mktemp -d)" SONGSFETCH_OUTPUT_DIR="$(mktemp -d)" python -m unittest discover -s tests
+node --test tests/frontend_escaping.test.js
+```
+
 ## Limitations
+
+### SongLink
+
+SongLink closed its public API on 31 July 2026. It answers 401 to requests without an allowlist entry. The effects are:
+
+- Resolve finds no links to other platforms. It keeps a pasted track link from Tidal, Amazon, Deezer, Spotify, YouTube Music, SoundCloud or Apple Music.
+- A track that does not come from Tidal gets no Tidal link, so the app uses the next source.
+- Tidal albums cannot be opened. The app shows an error.
+- Amazon albums cannot be opened, because each album lookup starts with SongLink data.
+- The resolve screen cannot start a download from a Pandora link or a Qobuz track link. `POST /api/download` still accepts a Pandora link.
 
 ### Apple Music Download
 
 Apple Music is not supported as a download source. The public iTunes API only provides 30-second preview clips; full-length tracks are FairPlay DRM-encrypted and can only be decrypted inside Apple's own authenticated clients. There is no valid approach to downloading full tracks via any public API.
 
-Apple Music search results and URL resolution (via SongLink) continue to work for metadata and cross-platform link lookup. When a track is found via iTunes search or an Apple Music URL is pasted, the download will automatically fall through to the next available source (Tidal → Spotify → Qobuz → Amazon Music → YouTube Music).
+Apple Music search results and URL resolution continue to work for metadata. When a track is found via iTunes search or an Apple Music URL is pasted, the download will automatically fall through to the next available source. Without SongLink, this is usually a YouTube Music search by title and artist.
 
 ## Media Server Integration
 

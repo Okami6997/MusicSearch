@@ -53,6 +53,11 @@
 - [x] View Album: Amazon source support — Album view from search detail modal now works for Amazon Music alongside Qobuz and Apple Music sources.
 - [x] URL Paste: Amazon query-style album URLs — Amazon album links with `trackAsin` query parameter are now correctly parsed and recognized.
 - [x] SoundCloud URL Paste + download correctness — `on.soundcloud.com` short links now expand to canonical URLs, SoundCloud `/sets/` URLs resolve as playlists, stub playlist tracks are hydrated with full metadata, and track duration uses `full_duration` so downloads are not misvalidated as 30s previews.
+- [x] Close security gaps: origin check, no CORS headers, no preview proxy, delete for audio files only, loopback default with debug off, escaped text in the UI.
+- [x] Fix the download queue: batch order after a cancel, cancel during a download, 5 busy slots, preferred source in cooldown, Clear Completed.
+- [x] Keep settings and the gateway list in the data folder, with a `/data` volume in Docker.
+- [x] Fix Deezer albums, ISRC detection and Tidal lookup speed, and show an error for Tidal albums.
+- [ ] Replace SongLink, which closed its public API.
 - [ ] Integrate with Spotify API for metadata retrieval
 - [ ] Create a user-friendly interface for selecting download options
 - [ ] Implement error handling for failed downloads

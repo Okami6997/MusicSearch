@@ -14,8 +14,28 @@
 - **SOCKS5 Support** — Included `PySocks` dependency to support SOCKS5 (`socks5://`) and DNS-resolving SOCKS5 (`socks5h://`) proxy schemes natively in Python's `requests` library.
 - **yt-dlp Proxy Integration** — Extended subprocess runners in `backend/youtube.py` to automatically pass the configured proxy address via the `--proxy` argument to `yt-dlp` for YouTube, SoundCloud, and external URL downscaling.
 
+### Security
+
+- **Origin check (action needed behind a reverse proxy)** The app refuses write requests and socket connections from other origins. It no longer sends CORS headers. The proxy must pass the headers in [README.md](README.md#security).
+- **Preview proxy removed** The `/api/preview` route, which fetched a URL from the server, no longer exists.
+- **Delete is limited to audio files** The delete route refuses all other files.
+- **New default address (action needed)** `python app.py` now listens on `127.0.0.1` with debug off. Set `SONGSFETCH_HOST=0.0.0.0` if other devices must reach it.
+- **Escaped text in the UI** Titles and other values from music services can no longer run as HTML or script.
+
 ### Bug Fixes
 
+- **Settings and gateway list in the data folder** With `SONGSFETCH_DATA_DIR`, the app saves both there and keeps the committed gateway list unchanged. A failed settings save now writes a warning to the log. If you already set this variable without Docker, move `.songsfetch-settings.json` from the app folder to that directory.
+- **Gateway list refresh** The app uses the newest copy, and takes the fallback pools from the committed file. A failed manual refresh now shows an error.
+- **Docker data volume (action needed)** Docker Compose now keeps `/data` in a named volume that starts empty. Before the upgrade, copy the data of the existing container (see [README.md](README.md#upgrade-an-existing-container)).
+- **Batch order after a cancel** A cancelled track no longer blocks the completion of later tracks in its batch.
+- **Cancel during a download** The task stops as cancelled. The app no longer counts it as a source failure or tries the next source.
+- **Download slots** All 5 slots stay in use while tracks wait. A new track no longer waits for the current group to finish.
+- **Preferred source in cooldown** The app now tries it after the healthy sources.
+- **Clear Completed** It no longer drops the cancel request of a download that still runs.
+- **Faster Tidal lookup** The app uses the first gateway answer and does not wait for the other gateways.
+- **Deezer albums** Download Album now works for Deezer. The album view now includes all tracks (up to 500). Deezer errors now show as clear messages.
+- **ISRC detection** A search counts as an ISRC only when it has the ISRC format. Other 12-character searches now run as text searches.
+- **Tidal albums** The app now shows an error, because SongLink closed its public API.
 - **YouTube yt-dlp SABR format failure** — Stop forcing the affected `android,web` player clients. yt-dlp now uses its default clients plus the `tv` client, which restores extractable audio formats when YouTube's `web` client returns SABR-only streams.
 - **Download source selection** — A platform selected in URL resolution is now passed into the download queue and used exclusively; a failed selected provider no longer silently downloads through another service. Global YouTube Music and SoundCloud preferences are also honored, and YouTube URLs are no longer mislabeled as SoundCloud downloads.
 - **URL metadata propagation** — URL resolution now fetches metadata from supported direct providers (YouTube/SoundCloud, Spotify, Amazon Music, Deezer, and Apple Music) and forwards cover, duration, year, and track fields to downloads. Metadata lookup errors are logged and surfaced in the resolver UI; URL placeholders are no longer embedded as track titles.
