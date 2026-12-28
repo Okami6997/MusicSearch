@@ -33,7 +33,7 @@
 - [x] Don't resample already resampled files. This can be done by checking the file name for the presence of the target bitrate or by storing the resampled files in a separate directory.
 - [x] Don't resample files that are already in the target format. This can be done by checking the file extension and skipping files that match the target format.
 - [x] Improve search performance — Search now runs all services (Qobuz, YouTube, iTunes) concurrently via ThreadPoolExecutor + as_completed, emitting partial results via SocketIO as each service finishes. Fastest results appear in the UI first.
-- [x] Add support for search and downloading from additional music streaming services (e.g., Deezer, SoundCloud) — Added Deezer and SoundCloud search integrations and UI sections; added Deezer/SoundCloud URL parsing + cross-platform SongLink resolution so Deezer/SoundCloud links can be downloaded via available mapped sources.
+- [x] Add support for search and downloading from additional music streaming services (e.g., Deezer, SoundCloud) — Added Deezer and SoundCloud search integrations and UI sections; added Deezer/SoundCloud URL parsing + cross-platform resolution so Deezer/SoundCloud links can be downloaded via available mapped sources.
 - [x] Add filters/toggles in Search UI for result sections — Added inline filter pills for Tracks, Artists, Albums, YouTube, Deezer, and SoundCloud with live re-rendering for both full and incremental search results.
 - [x] Embed lyrics and metadata into downloaded music files using a library like mutagen — Lyrics are now embedded directly into audio files using ID3 USLT frames (MP3), ©lyr atoms (M4A), and LYRICS tags (FLAC) for full Subsonic API/Navidrome compatibility.
 - [x] Prevent preview-clip downloads and improve fallback reliability — Added in-loop duration validation with source retry, improved UI retry messaging, removed dead Apple Music download-source path, and switched YouTube primary fallback to yt-dlp with ytsearch + node runtime support. (GitHub: #25)
@@ -56,10 +56,10 @@
 - [x] Close security gaps: origin check, no CORS headers, no preview proxy, delete for audio files only, loopback default with debug off, escaped text in the UI.
 - [x] Fix the download queue: batch order after a cancel, cancel during a download, 5 busy slots, preferred source in cooldown, Clear Completed.
 - [x] Keep settings and the gateway list in the data folder, with a `/data` volume in Docker.
-- [x] Fix Deezer albums, ISRC detection and Tidal lookup speed, and show an error for Tidal albums.
+- [x] Fix Deezer albums, ISRC detection and Tidal lookup speed.
 - [x] Fix the audio preview and the size of its button (GitHub: #32).
 - [x] Make search failures visible and stable: status of each source, retries, next Tidal gateway, ISRC search, multilingual tests (GitHub: #27).
-- [ ] Replace SongLink, which closed its public API.
+- [x] Replace SongLink, which closed its public API: own track matching, Tidal and Amazon albums from public pages (GitHub: #33).
 - [ ] Repair the Amazon Music search. Amazon removed the `csrf` field from its public `config.json`.
 - [ ] Integrate with Spotify API for metadata retrieval
 - [ ] Create a user-friendly interface for selecting download options

@@ -870,7 +870,7 @@
             { key: "amazon", name: "Amazon Music", url: data.amazon_url },
             { key: "qobuz", name: "Qobuz", available: data.qobuz },
             { key: "deezer", name: "Deezer", url: data.deezer_url },
-            { key: "youtube", name: "YouTube Music", url: data.youtube_url },
+            { key: "youtube", name: "YouTube Music", url: data.youtube_url, available: data.youtube },
             { key: "soundcloud", name: "SoundCloud", url: data.soundcloud_url },
             { key: "apple", name: "Apple Music (metadata only)", url: data.apple_url },
         ];
@@ -929,6 +929,9 @@
             actionsHtml += `<button class="btn-primary" style="margin-top:12px" onclick="window.sfDownloadAlbum('${escJs(albumId)}','${escJs(src)}','${escJs(album)}','${escJs(artist)}','')">Download Album</button>`;
         } else {
             // Single track download button - use selected platform URL or fallbacks at click time
+            // No downloader reads these links. For all others the pasted link is enough.
+            const noDownload = ["monochrome", "slsknet"].includes(parsed.platform)
+                || (parsed.platform === "qobuz" && !title);
             _resolvedTrackDownloadContext = {
                 isrc,
                 title,
@@ -937,7 +940,7 @@
                 coverUrl: data.cover_url || "",
                 durationMs: data.duration_ms || 0,
                 year: data.year || "",
-                fallbackUrl: data.tidal_url || data.spotify_url || data.amazon_url || data.deezer_url || data.youtube_url || data.soundcloud_url || data.apple_url || "",
+                fallbackUrl: noDownload ? "" : url,
             };
             actionsHtml += `<button class="btn-primary" style="margin-top:12px" onclick="window.sfDownloadResolvedTrack()">Download Track</button>`;
         }

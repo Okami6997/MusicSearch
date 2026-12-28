@@ -114,7 +114,7 @@ class DownloadManager:
         self.embed_lyrics_flag: bool = True
         self.validate_duration: bool = True
         self.auto_resample: bool = True
-        # Performance: cache SongLink resolutions and ISRC lookups
+        # Performance: cache link searches and ISRC lookups
         self._sl_cache: dict[str, dict] = {}
         self._isrc_cache: dict[str, dict] = {}
         self._max_workers = 5
@@ -263,15 +263,13 @@ class DownloadManager:
             # Resolve URL to platform-specific links
             links = {}
             isrc = task.isrc
-            apple_music_url = ""
             if task.url:
                 parsed = parse_music_url(task.url)
                 # If it's a direct platform URL, set it directly
                 if parsed["platform"] == "tidal" and parsed["type"] == "track":
                     links["tidal_url"] = task.url
                 elif parsed["platform"] == "amazon" and parsed["type"] == "track":
-                    # Always keep the original Amazon URL — SongLink may resolve a
-                    # track URL to an album URL causing wrong-track downloads.
+                    # Always keep the original Amazon URL.
                     links["amazon_url"] = task.url
                     # add_track defaults title to the URL when none is provided,
                     # so treat url-as-title the same as "no title".
@@ -325,20 +323,38 @@ class DownloadManager:
                                 task.duration_ms = task.duration_ms or smeta["duration_ms"]
                         except Exception:
                             pass
-                elif parsed["platform"] == "apple_music":
-                    apple_music_url = task.url
-                # Always try SongLink to get cross-platform links + ISRC (with cache)
+                elif parsed["platform"] == "apple_music" and not self._has_real_title(task):
+                    # Apple Music is not a download source. Its data is used so
+                    # Tidal/Qobuz/etc. can download the actual full track.
+                    try:
+                        tracks = self.applemusic.expand_album(task.url)
+                        if tracks:
+                            t = tracks[0]
+                            task.title = t.get("title", "") or task.title
+                            task.artist = t.get("artist", "") or task.artist
+                            task.album = t.get("album", "") or task.album
+                            task.duration_ms = task.duration_ms or t.get("duration_ms", 0)
+                            task.track_number = task.track_number or t.get("track_number", 0)
+                            task.total_tracks = task.total_tracks or t.get("total_tracks", 0)
+                            task.disc_number = task.disc_number or t.get("disc_number", 1)
+                            if not isrc:
+                                isrc = t.get("isrc", "")
+                    except Exception:
+                        pass
+                # Find the track on other services (with cache)
                 try:
                     cache_key = f"sl:{task.url}"
                     sl = self._sl_cache.get(cache_key)
                     if sl is None:
-                        sl = self.songlink.get_all_urls(task.url)
-                        # Cache for 5 minutes
-                        self._sl_cache[cache_key] = sl
+                        sl = self.songlink.get_all_urls(task.url, {
+                            "title": task.title if self._has_real_title(task) else "",
+                            "artist": task.artist, "album": task.album,
+                            "duration_ms": task.duration_ms, "isrc": isrc,
+                        })
+                        if sl.get("complete"):
+                            self._sl_cache[cache_key] = sl
                     links.setdefault("tidal_url", sl.get("tidal_url", ""))
-                    # Do NOT use SongLink's amazon_url here — for Amazon track URLs,
-                    # SongLink can return the parent album URL instead of the track URL.
-                    # The original task.url was already set above and must be preserved.
+                    # The Amazon URL of the task is already set and must stay.
                     if not links.get("amazon_url"):
                         links["amazon_url"] = sl.get("amazon_url", "")
                     links.setdefault("deezer_url", sl.get("deezer_url", ""))
@@ -347,11 +363,7 @@ class DownloadManager:
                     links.setdefault("soundcloud_url", sl.get("soundcloud_url", ""))
                     if not isrc:
                         isrc = sl.get("isrc", "")
-                    # Only use SongLink title/artist when an ISRC was found — a missing
-                    # ISRC indicates SongLink resolved to an album entity rather than a
-                    # track, so the title would be the album name, not the track name.
-                    sl_isrc = sl.get("isrc", "")
-                    if sl_isrc and not self._has_real_title(task):
+                    if not self._has_real_title(task):
                         task.title = sl.get("title", "") or task.title
                         task.artist = sl.get("artist", "") or task.artist
                         task.album = sl.get("album", "") or task.album
@@ -395,7 +407,7 @@ class DownloadManager:
                 except Exception:
                     pass
             elif isrc:
-                # ISRC only — resolve cross-platform URLs via Deezer + SongLink (with cache)
+                # ISRC only — resolve cross-platform URLs via Deezer and search (with cache)
                 links["isrc"] = isrc
                 # Check ISRC cache first
                 isrc_cache_key = f"isrc:{isrc}"
@@ -418,22 +430,31 @@ class DownloadManager:
                                 deezer_url = deezer_data.get("link", "")
                                 if deezer_url:
                                     links.setdefault("deezer_url", deezer_url)
-                                    try:
-                                        sl = self.songlink.get_all_urls(deezer_url)
-                                        links.setdefault("tidal_url", sl.get("tidal_url", ""))
-                                        links.setdefault("amazon_url", sl.get("amazon_url", ""))
-                                        links.setdefault("youtube_url", sl.get("youtube_url", ""))
-                                        links.setdefault("spotify_url", sl.get("spotify_url", ""))
-                                        # Cache the ISRC resolution
-                                        self._isrc_cache[isrc_cache_key] = {
-                                            "deezer_url": deezer_url,
-                                            "tidal_url": sl.get("tidal_url", ""),
-                                            "amazon_url": sl.get("amazon_url", ""),
-                                            "youtube_url": sl.get("youtube_url", ""),
-                                            "spotify_url": sl.get("spotify_url", ""),
-                                        }
-                                    except Exception:
-                                        pass
+                                    # A task with a URL was searched above.
+                                    if not task.url:
+                                        try:
+                                            sl = self.songlink.get_all_urls(deezer_url, {
+                                                "title": deezer_data.get("title", ""),
+                                                "artist": (deezer_data.get("artist") or {}).get("name", ""),
+                                                "album": (deezer_data.get("album") or {}).get("title", ""),
+                                                "duration_ms": int((deezer_data.get("duration") or 0) * 1000),
+                                                "isrc": isrc,
+                                            })
+                                            links.setdefault("tidal_url", sl.get("tidal_url", ""))
+                                            links.setdefault("amazon_url", sl.get("amazon_url", ""))
+                                            links.setdefault("youtube_url", sl.get("youtube_url", ""))
+                                            links.setdefault("spotify_url", sl.get("spotify_url", ""))
+                                            # Cache the ISRC resolution
+                                            if sl.get("complete"):
+                                                self._isrc_cache[isrc_cache_key] = {
+                                                    "deezer_url": deezer_url,
+                                                    "tidal_url": sl.get("tidal_url", ""),
+                                                    "amazon_url": sl.get("amazon_url", ""),
+                                                    "youtube_url": sl.get("youtube_url", ""),
+                                                    "spotify_url": sl.get("spotify_url", ""),
+                                                }
+                                        except Exception:
+                                            pass
                     except Exception:
                         pass
 
@@ -452,25 +473,6 @@ class DownloadManager:
                         task.title = qres.get("title", "") or task.title
                         task.artist = task.artist or qres.get("artist", "")
                         task.album = task.album or qres.get("album", "")
-
-            # Resolve Apple Music URL for metadata only (title/artist/ISRC).
-            # Apple Music is not a download source — metadata is used so
-            # Tidal/Qobuz/etc. can download the actual full track.
-            if apple_music_url:
-                try:
-                    tracks = self.applemusic.expand_album(apple_music_url)
-                    if tracks and not self._has_real_title(task):
-                        t = tracks[0]
-                        task.title = t.get("title", "") or task.title
-                        task.artist = t.get("artist", "") or task.artist
-                        task.album = t.get("album", "") or task.album
-                        task.track_number = task.track_number or t.get("track_number", 0)
-                        task.total_tracks = task.total_tracks or t.get("total_tracks", 0)
-                        task.disc_number = task.disc_number or t.get("disc_number", 1)
-                        if not isrc:
-                            isrc = t.get("isrc", "")
-                except Exception:
-                    pass
 
             # If we have title+artist but no links at all, ensure YouTube can search
             if task.title and task.artist:
@@ -577,7 +579,7 @@ class DownloadManager:
     def _download(self, task: DownloadTask, links: dict, isrc: str,
                   progress_cb) -> str:
         # Lidarr-compatible layout: Artist / Album (Year) / track - Title
-        # Use resolved metadata from song.link if title not provided
+        # Use resolved metadata if title not provided
         resolved_title = links.get("title", "") if isinstance(links, dict) else ""
         resolved_artist = links.get("artist", "") if isinstance(links, dict) else ""
         resolved_album = links.get("album", "") if isinstance(links, dict) else ""

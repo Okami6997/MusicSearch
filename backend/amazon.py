@@ -1,12 +1,11 @@
 """Amazon Music downloader - downloads tracks via Amazon API proxy."""
 
 import hashlib
-import json
+import html
 import os
 import re
 import subprocess
 import time
-import uuid
 from urllib.parse import parse_qs, urlparse
 
 import requests
@@ -177,313 +176,100 @@ class AmazonDownloader:
                     break
         raise ValueError("Amazon proxy API failed: " + "; ".join(errors))
 
+    def _embed_page(self, url_or_asin: str, asin: str, entity: str) -> str:
+        host = urlparse(url_or_asin).netloc.lower()
+        # Fetch only from Amazon Music hosts: the URL comes from the user.
+        if not re.fullmatch(r"music\.amazon\.(?:com|in|co\.uk|de|fr|it|es|ca|co\.jp|com\.au|com\.br|com\.mx)", host):
+            host = "music.amazon.com"
+        resp = self.session.get(f"https://{host}/embed/{asin}", timeout=15)
+        resp.raise_for_status()
+        resp.encoding = "utf-8"
+        if self._input_value(resp.text, "TYPE") != entity:
+            raise ValueError(f"Amazon page for {asin} is not a readable {entity} page")
+        return resp.text
+
+    @staticmethod
+    def _input_value(page: str, element_id: str) -> str:
+        m = re.search(rf'<input id="{element_id}"[^>]*?value="([^"]*)"', page)
+        return html.unescape(m.group(1)) if m else ""
+
+    @staticmethod
+    def _text(page: str, pattern: str) -> str:
+        """Return the text of the first match, without tags."""
+        m = re.search(pattern, page, re.S)
+        return " ".join(html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).split()) if m else ""
+
+    @staticmethod
+    def _cover(page: str) -> str:
+        for tag in re.findall(r"<img\b[^>]*>", page):
+            src = re.search(r'\bsrc="([^"]*)"', tag)
+            if 'alt="Cover Art"' in tag and src:
+                # Without the size part (._SY240_) Amazon serves the full image.
+                return re.sub(r"\._[A-Z0-9_,]+_(?=\.\w+$)", "", html.unescape(src.group(1)))
+        return ""
+
     def fetch_track_metadata(self, amazon_url_or_asin: str) -> dict:
         asin = self.extract_asin(amazon_url_or_asin)
-        parsed = urlparse(amazon_url_or_asin)
-        host = parsed.netloc or "music.amazon.com"
-        base_url = f"https://{host}"
-
-        r_cfg = self.session.get(f"{base_url}/config.json", timeout=20)
-        r_cfg.raise_for_status()
-        try:
-            cfg = r_cfg.json()
-        except Exception:
-            raise ValueError("Failed to parse config.json from Amazon Music (likely blocked or invalid response)")
-        headers_payload = {
-            "x-amzn-authentication": json.dumps(
-                {
-                    "interface": "ClientAuthenticationInterface.v1_0.ClientTokenElement",
-                    "accessToken": cfg.get("accessToken", ""),
-                },
-                separators=(",", ":"),
-            ),
-            "x-amzn-device-model": "WEBPLAYER",
-            "x-amzn-device-width": "1920",
-            "x-amzn-device-family": "WebPlayer",
-            "x-amzn-device-id": cfg["deviceId"],
-            "x-amzn-user-agent": self.UA,
-            "x-amzn-session-id": cfg["sessionId"],
-            "x-amzn-device-height": "1080",
-            "x-amzn-request-id": str(uuid.uuid4()),
-            "x-amzn-device-language": cfg.get("displayLanguage", "en_IN"),
-            "x-amzn-currency-of-preference": "INR",
-            "x-amzn-os-version": "1.0",
-            "x-amzn-application-version": cfg.get("version", "1.0"),
-            "x-amzn-device-time-zone": "Asia/Calcutta",
-            "x-amzn-timestamp": str(int(time.time() * 1000)),
-            "x-amzn-csrf": json.dumps(
-                {
-                    "interface": "CSRFInterface.v1_0.CSRFHeaderElement",
-                    "token": cfg["csrf"]["token"],
-                    "timestamp": cfg["csrf"]["ts"],
-                    "rndNonce": cfg["csrf"]["rnd"],
-                },
-                separators=(",", ":"),
-            ),
-            "x-amzn-music-domain": host,
-            "x-amzn-referer": "",
-            "x-amzn-affiliate-tags": "",
-            "x-amzn-ref-marker": "",
-            "x-amzn-page-url": f"{base_url}/tracks/{asin}",
-            "x-amzn-weblab-id-overrides": "",
-            "x-amzn-video-player-token": "",
-            "x-amzn-feature-flags": "",
-            "x-amzn-has-profile-id": "",
-            "x-amzn-age-band": "",
-        }
-        payload = {
-            "id": asin,
-            "userHash": json.dumps({"level": "LIBRARY_MEMBER"}, separators=(",", ":")),
-            "headers": json.dumps(headers_payload, separators=(",", ":")),
-        }
-        resp = self.session.post(
-            "https://zaz.mesk.skill.music.a2z.com/api/cosmicTrack/displayCatalogTrack",
-            data=json.dumps(payload, separators=(",", ":")),
-            headers={
-                "Content-Type": "text/plain;charset=UTF-8",
-                "Referer": f"{base_url}/",
-            },
-            timeout=30,
-        )
-        resp.raise_for_status()
-        try:
-            data = resp.json()
-        except Exception:
-            raise ValueError(f"Amazon cosmicTrack API (status {resp.status_code}) returned invalid/HTML response (likely blocked or invalid session)")
-
-        template = (((data.get("methods") or [{}])[0]).get("template") or {})
-        result = {
-            "title": "",
-            "artist": "",
-            "album": "",
+        page = self._embed_page(amazon_url_or_asin, asin, "track")
+        title = self._text(page, r'class="trackTitle\b[^"]*">(.*?)</div>')
+        if not title:
+            raise ValueError("Amazon track page has no title")
+        return {
+            "title": title,
+            "artist": self._text(page, r'class="trackArtist\b[^"]*">(.*?)</div>'),
+            "album": self._input_value(page, "ALBUM_TITLE"),
+            "cover_url": self._cover(page),
+            "duration_ms": 0,
             "isrc": "",
             "year": "",
         }
-        seo_head = (template.get("templateData") or {}).get("seoHead") or {}
-        for script in seo_head.get("script", []):
-            inner = script.get("innerHTML", "")
-            if not inner:
-                continue
-            try:
-                schema = json.loads(inner)
-            except Exception:
-                continue
-            if schema.get("@type") != "MusicRecording":
-                continue
-            result["title"] = schema.get("name", "")
-            result["artist"] = (schema.get("byArtist") or {}).get("name", "")
-            result["album"] = (schema.get("inAlbum") or {}).get("name", "")
-            result["isrc"] = schema.get("isrcCode", "")
-            published = schema.get("datePublished", "")
-            if published:
-                result["year"] = published[:4]
-            break
-
-        if not result["title"]:
-            result["title"] = (template.get("headerText") or {}).get("text", "")
-        if not result["artist"]:
-            result["artist"] = template.get("headerPrimaryText", "") or template.get("headerPrimaryText2", "")
-        return result
 
     def expand_album(self, amazon_url: str) -> list[dict]:
-        """Expand an Amazon album URL into individual tracks.
+        """Return the tracks of an album from its public embed page."""
+        # extract_asin prefers ?trackAsin=, which is one track of the album.
+        m = re.search(r"/albums/(B[0-9A-Z]{9})", urlparse(amazon_url).path)
+        asin = m.group(1) if m else self.extract_asin(amazon_url)
+        page = self._embed_page(amazon_url, asin, "album")
+        rows = re.split(r'<li\s+class="trackItem\b', page)[1:]
+        # aria-setsize is the number of tracks that the page declares.
+        if not rows or set(re.findall(r'aria-setsize="(\d+)"', page)) != {str(len(rows))}:
+            raise ValueError("Amazon album page has no complete track list")
 
-        Uses SongLink to find the Deezer equivalent album, then queries
-        the Deezer API for the full tracklist (with ISRCs).  Each track
-        is mapped back to an Amazon track URL so the downloader can
-        fetch it from Amazon's CDN.
-        """
-        asin = self.extract_asin(amazon_url)
-        parsed = urlparse(amazon_url)
-        host = parsed.netloc or "music.amazon.com"
-        base_url = f"https://{host}"
-
-        # 1. Resolve via SongLink → try Deezer album first, then Spotify fallback.
-        deezer_album_id = None
-        spotify_album_url = ""
-        tidal_album_url = ""
-        album_title = ""
-        album_artist = ""
-        try:
-            sl = self.session.get(
-                "https://api.song.link/v1-alpha.1/links",
-                params={"url": f"{base_url}/albums/{asin}"},
-                timeout=20,
-            )
-            if sl.status_code == 200:
-                sl_json = sl.json()
-                lbp = sl_json.get("linksByPlatform", {})
-                deezer_url = lbp.get("deezer", {}).get("url", "")
-                spotify_album_url = lbp.get("spotify", {}).get("url", "")
-                tidal_album_url = lbp.get("tidal", {}).get("url", "")
-                m = re.search(r"/album/(\d+)", deezer_url)
-                if m:
-                    deezer_album_id = m.group(1)
-
-                # Fallback metadata from SongLink entity payload
-                entities = sl_json.get("entitiesByUniqueId", {})
-                for entity in entities.values():
-                    if entity.get("type") == "album" and entity.get("title"):
-                        album_title = entity.get("title", "")
-                        album_artist = entity.get("artistName", "")
-                        break
-        except Exception:
-            pass
-
-        if not deezer_album_id and spotify_album_url:
-            try:
-                from .spotify import SpotifyDownloader
-
-                spotify_tracks = SpotifyDownloader().expand_album(spotify_album_url)
-                if spotify_tracks:
-                    return [{
-                        "title": t.get("title", ""),
-                        "artist": t.get("artist", ""),
-                        "album": t.get("album", ""),
-                        "cover_url": t.get("cover_url", ""),
-                        "duration_ms": int(t.get("duration_ms", 0) or 0),
-                        "track_number": int(t.get("track_number", 0) or 0),
-                        "total_tracks": int(t.get("total_tracks", 0) or len(spotify_tracks)),
-                        "disc_number": int(t.get("disc_number", 0) or 1),
-                        "year": str(t.get("year", ""))[:4],
-                        "isrc": t.get("isrc", ""),
-                        "url": t.get("url", ""),
-                        "source": "amazon",
-                    } for t in spotify_tracks]
-            except Exception:
-                pass
-
-        if not deezer_album_id and tidal_album_url and album_title:
-            try:
-                from .tidal import TidalSearchClient
-
-                tsc = TidalSearchClient()
-                query = f"{album_title} {album_artist}".strip()
-                tidal_tracks = tsc.search_tracks(query, limit=200)
-                wanted_album = album_title.lower().strip()
-                wanted_artist = album_artist.lower().strip()
-                filtered = []
-                for t in tidal_tracks:
-                    t_album = str(t.get("album", "")).lower().strip()
-                    t_artist = str(t.get("artist", "")).lower().strip()
-                    if wanted_album and wanted_album not in t_album:
-                        continue
-                    if wanted_artist and wanted_artist not in t_artist:
-                        continue
-                    filtered.append(t)
-
-                if filtered:
-                    total = len(filtered)
-                    out = []
-                    for idx, t in enumerate(filtered):
-                        out.append({
-                            "title": t.get("title", ""),
-                            "artist": t.get("artist", ""),
-                            "album": t.get("album", album_title),
-                            "cover_url": t.get("cover_url", ""),
-                            "duration_ms": int(t.get("duration_ms", 0) or 0),
-                            "track_number": idx + 1,
-                            "total_tracks": total,
-                            "disc_number": 1,
-                            "year": str(t.get("year", ""))[:4],
-                            "isrc": t.get("isrc", ""),
-                            "url": t.get("url", ""),
-                            "source": "amazon",
-                        })
-                    return out
-            except Exception:
-                pass
-
-        if not deezer_album_id and album_title:
-            try:
-                # Last fallback: use Amazon's own public search endpoint and filter
-                # by album/artist to build a best-effort track list.
-                from .search import AmazonSearchClient
-
-                search_rows = AmazonSearchClient().search_tracks(
-                    f"{album_title} {album_artist}".strip(),
-                    limit=80,
-                )
-                wanted_artist = (album_artist or "").lower().strip()
-                wanted_album = (album_title or "").lower().strip()
-
-                filtered = []
-                seen = set()
-                for t in search_rows:
-                    title = str(t.get("title", "") or "").strip()
-                    artist = str(t.get("artist", "") or "").strip()
-                    key = (title.lower(), artist.lower())
-                    if not title or key in seen:
-                        continue
-                    if wanted_artist and wanted_artist not in artist.lower():
-                        continue
-                    # Album text from Amazon search can be sparse; allow title-only match too.
-                    if wanted_album and (wanted_album not in title.lower()) and (wanted_album not in str(t.get("album", "")).lower()):
-                        if len(filtered) >= 1:
-                            # Keep additional tracks from same artist even if title doesn't contain album token.
-                            pass
-                    seen.add(key)
-                    filtered.append(t)
-
-                if filtered:
-                    total = len(filtered)
-                    out = []
-                    for idx, t in enumerate(filtered):
-                        out.append({
-                            "title": t.get("title", ""),
-                            "artist": t.get("artist", "") or album_artist,
-                            "album": album_title,
-                            "cover_url": t.get("cover_url", ""),
-                            "duration_ms": int(t.get("duration_ms", 0) or 0),
-                            "track_number": idx + 1,
-                            "total_tracks": total,
-                            "disc_number": 1,
-                            "year": "",
-                            "isrc": t.get("isrc", ""),
-                            "url": t.get("url", ""),
-                            "source": "amazon",
-                        })
-                    return out
-            except Exception:
-                pass
-
-        if not deezer_album_id:
-            return []
-
-        # 2. Fetch tracklist from Deezer
-        try:
-            album_r = self.session.get(
-                f"https://api.deezer.com/album/{deezer_album_id}",
-                timeout=15,
-            ).json()
-            tracks_r = self.session.get(
-                f"https://api.deezer.com/album/{deezer_album_id}/tracks",
-                timeout=15,
-            ).json()
-        except Exception:
-            return []
-
-        album_title = album_r.get("title", "")
-        album_artist = album_r.get("artist", {}).get("name", "")
-        cover_url = album_r.get("cover_big", "")
-        album_year = (album_r.get("release_date") or "")[:4]
-        total_tracks = album_r.get("nb_tracks", 0)
-
-        tracks: list[dict] = []
-        for t in tracks_r.get("data", []):
-            isrc = t.get("isrc", "")
+        album = self._text(page, r'id="contentTitle"[^>]*>(.*?)</a>')
+        cover = self._cover(page)
+        album_artist = self._text(page, r'class="headerMetaData\b[^"]*">(.*?)</div>')
+        # What can follow the album artist when a track has guests.
+        guests = tuple(album_artist + s for s in
+                       (", ", " & ", " and ", " feat. ", " feat ", " ft. ", " featuring ", " [feat"))
+        tracks = []
+        disc, last_number = 1, 0
+        for row in rows:
+            row = row.split("</li>")[0]
+            track_asin = re.search(r'class="trackAsin"[^>]*?value="(B[0-9A-Z]{9})"', row)
+            title = self._text(row, r'class="trackListTitle\b[^"]*">(.*?)</div>')
+            number = self._text(row, r'class="indexNumber">(.*?)</div>')
+            if not track_asin or not title or not number.isdigit():
+                raise ValueError("Amazon album page has a track row that cannot be read")
+            artist = self._text(row, r'class="trackListArtist\b[^"]*">(.*?)</div>')
+            # Guest artists would split one album into many folders.
+            if album_artist and artist.startswith(guests):
+                artist = album_artist
+            # The numbers start again on each disc.
+            if int(number) <= last_number:
+                disc += 1
+            last_number = int(number)
             tracks.append({
-                "title": t.get("title", ""),
-                "artist": t.get("artist", {}).get("name", "") or album_artist,
-                "album": album_title,
-                "cover_url": cover_url,
-                "duration_ms": int((t.get("duration", 0) or 0) * 1000),
-                "track_number": int(t.get("track_position", 0) or 0),
-                "total_tracks": total_tracks,
-                "disc_number": int(t.get("disk_number", 0) or 1),
-                "year": album_year,
-                "isrc": isrc,
-                "url": "",      # resolved at download time via ISRC
+                "title": title,
+                "artist": artist,
+                "album": album,
+                "cover_url": cover,
+                "duration_ms": 0,
+                "track_number": last_number,
+                "total_tracks": len(rows),
+                "disc_number": disc,
+                "year": "",
+                "isrc": "",
+                "url": f"https://music.amazon.com/tracks/{track_asin.group(1)}",
                 "source": "amazon",
             })
         return tracks

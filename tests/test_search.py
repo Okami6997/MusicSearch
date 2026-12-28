@@ -457,19 +457,12 @@ class StatusTests(SearchTestCase):
         self.assertEqual(len(data["spotify_tracks"]), 1)
         self.assertNotIn("spotify", [a["source"] for a in data["albums"]])
 
-    def test_amazon_album_expansion_ignores_a_search_failure(self):
-        song_link = {"entitiesByUniqueId": {"x": {"type": "album", "title": "A", "artistName": "B"}}}
-        original = self.answer
-
-        def answer(session, request, **kwargs):
-            if "api.song.link" in request.url:
-                self.answers["other"] = song_link
-            return original(session, request, **kwargs)
-
-        self.answer = answer
-        self.answers = {"amazon_config": 403}
-        self.assertEqual(AmazonDownloader().expand_album("https://music.amazon.com/albums/B000000000"), [])
-        self.assertEqual(self.count("amazon_config"), 1)
+    def test_amazon_album_expansion_uses_only_the_embed_page(self):
+        self.answers = {"amazon_config": 404}
+        with self.assertRaises(requests.HTTPError):
+            AmazonDownloader().expand_album("https://music.amazon.com/albums/B000000000")
+        self.assertEqual([r.url for _, r, _ in self.requests if "amazon" in r.url],
+                         ["https://music.amazon.com/embed/B000000000"])
 
 
 class TidalTests(SearchTestCase):
