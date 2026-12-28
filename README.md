@@ -11,8 +11,8 @@ A web-based music search and download application. Search or paste any music pla
 - **Search Source Toggles** — Show/hide result sections (Tracks, Artists, Albums) and individual services (Qobuz, Apple Music, YouTube, Deezer, SoundCloud, Tidal, Spotify, Amazon) using the filter modal in the Search UI
 - **Section Modals** — Clicking a section heading (Tracks, Artists, Albums) opens a full-screen modal with infinite scroll for browsing large result sets without clipping or layout constraints
 - **Album/Artist Detail Modal** — "View" button on album and artist rows opens a stacking detail modal with cover art, metadata, and track listing; artist expand includes per-album "View" buttons for drilling into track lists
-- **URL Resolve** — Paste any music URL (Tidal, Amazon, Deezer, Qobuz, Apple Music, Pandora, YouTube Music, Soundcloud), including `on.soundcloud.com` short links, to retrieve provider metadata where supported. Monochrome and slsknet.org links are recognised only. Cross-platform links from SongLink are not available (see [Limitations](#limitations))
-- **Album & Playlist Expansion** — Paste an album or playlist URL from Spotify, YouTube Music, Apple Music, or SoundCloud and expand it into individual tracks with a single-click "Download All" batch action
+- **URL Resolve** — Paste any music URL (Tidal, Amazon, Deezer, Qobuz, Apple Music, Pandora, YouTube Music, Soundcloud), including `on.soundcloud.com` short links, to retrieve provider metadata where supported. Monochrome and slsknet.org links are recognised only. It also finds the same track on Deezer, Spotify and Apple Music when the match is safe (see [Limitations](#limitations))
+- **Album & Playlist Expansion** — Paste an album or playlist URL from Spotify, YouTube Music, Apple Music, or SoundCloud, or an album URL from Tidal, Deezer, or Amazon Music, and expand it into individual tracks with a single-click "Download All" batch action
 - **Multi-Source Download** — Downloads from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, YouTube Music, and SoundCloud with automatic failover; the configured preferred source is attempted first (after the healthy sources while it is in cooldown), while a source explicitly selected on the URL resolution screen is used exclusively
 - **Provider health and cooldown** — The queue detects failing services, backs them off temporarily, and shows retry timing and last-error info directly in the queue panel.
 - **Qobuz/Deezer Resolver Fallbacks** — Download resolvers use multiple provider endpoints with quality fallback for more resilient FLAC retrieval when a single upstream API is unavailable
@@ -190,7 +190,7 @@ Configure the external webhook payload URL as:
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/search?q=...` | Search catalog (title/artist/ISRC); optional `track`, `artist`, `album` params for advanced search. After a text search, `source_status` gives the state of each source: `healthy`, `rate_limited`, `blocked`, `degraded` or `error` |
-| GET | `/api/resolve?url=...` | Resolve a music URL (see [Limitations](#limitations) for SongLink) |
+| GET | `/api/resolve?url=...` | Resolve a music URL to its track data and to links on other platforms |
 | GET | `/api/availability?url=...` | Check platform availability |
 | GET | `/api/lyrics?track=...&artist=...` | Fetch lyrics from LRCLIB |
 | GET | `/api/musicbrainz?isrc=...` | Look up genre/label/year by ISRC |
@@ -244,7 +244,7 @@ MusicSearch/
 ├── Dockerfile              # Docker image (ARM + AMD64)
 ├── docker-compose.yml      # Docker Compose config
 ├── backend/
-│   ├── songlink.py         # Cross-platform URL resolver (SongLink API)
+│   ├── songlink.py         # URL parser, finds the same track on other platforms
 │   ├── tidal.py            # Tidal downloader (7 proxy APIs) + search client
 │   ├── spotify.py          # Spotify downloader (FLAC via SpotiDownloader)
 │   ├── search.py           # Amazon Music + Spotify search clients
@@ -268,13 +268,16 @@ MusicSearch/
 ├── scripts/
 │   └── sync_upstream_proxies.py    # Updates the committed gateway list
 ├── tests/
+│   ├── test_albums.py              # Tidal and Amazon albums
 │   ├── test_api.py                 # HTTP API, origin check, settings
+│   ├── test_links.py               # Same track on other platforms
 │   ├── test_provider_support.py    # Providers, URL parsing, rename
 │   ├── test_queue.py               # Download queue
 │   ├── test_registry.py            # Gateway list
 │   ├── test_search.py              # Search status, retries, multilingual queries
 │   ├── frontend_escaping.test.js   # HTML and JavaScript escaping
 │   ├── preview_player.test.js      # Audio preview
+│   ├── resolve_view.test.js        # Resolve screen
 │   └── search_status.test.js       # "Not available" line
 ├── templates/
 │   └── index.html          # Web UI
@@ -294,15 +297,17 @@ node --test tests/*.test.js
 
 ## Limitations
 
-### SongLink
+### Links to Other Platforms
 
-SongLink closed its public API on 31 July 2026. It answers 401 to requests without an allowlist entry. The effects are:
+SongLink closed its public API on 31 July 2026. The app now compares the tracks itself. It accepts an equal ISRC. Without one, the title, the version, the language and the guests must agree, the artists must fit, and the length may differ by 3 seconds at most. If several versions with different singers fit, it shows no link. These rules avoid wrong songs, but they are not perfect: the same singer can record a film song in several languages.
 
-- Resolve finds no links to other platforms. It keeps a pasted track link from Tidal, Amazon, Deezer, Spotify, YouTube Music, SoundCloud or Apple Music.
-- A track that does not come from Tidal gets no Tidal link, so the app uses the next source.
-- Tidal albums cannot be opened. The app shows an error.
-- Amazon albums cannot be opened, because each album lookup starts with SongLink data.
-- The resolve screen cannot start a download from a Pandora link or a Qobuz track link. `POST /api/download` still accepts a Pandora link.
+- Resolve can find Deezer, Spotify and Apple Music links. YouTube Music shows as available without a link, because the app finds the song at download time.
+- A Deezer link needs an ISRC in regions where the Deezer search is closed.
+- Tidal and Amazon Music links appear only when you paste them.
+- Amazon Music pages show no track length. The app finds no other links for these tracks, and it cannot detect a preview or a wrong YouTube video by its length.
+- A Qobuz link works only when Qobuz gives the track data.
+- When Spotify does not answer, the app stops asking it for 5 minutes.
+- Tidal and Amazon albums have no year, so their folder has no year. When guests follow the album artist, only the album artist is in the artist tag. Compilations keep all names.
 
 ### Search Sources
 
@@ -315,7 +320,7 @@ The search page names a service when all its searches failed.
 
 Apple Music is not supported as a download source. The public iTunes API only provides 30-second preview clips; full-length tracks are FairPlay DRM-encrypted and can only be decrypted inside Apple's own authenticated clients. There is no valid approach to downloading full tracks via any public API.
 
-Apple Music search results and URL resolution continue to work for metadata. When a track is found via iTunes search or an Apple Music URL is pasted, the download will automatically fall through to the next available source. Without SongLink, this is usually a YouTube Music search by title and artist.
+Apple Music search results and URL resolution continue to work for metadata. When a track is found via iTunes search or an Apple Music URL is pasted, the download will automatically fall through to the next available source. This is often a YouTube Music search by title and artist.
 
 ## Media Server Integration
 

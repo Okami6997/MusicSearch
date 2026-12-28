@@ -24,6 +24,9 @@
 
 ### Bug Fixes
 
+- **SongLink replaced (GitHub: #33)** SongLink closed its public API. The app now finds the same track on Deezer, Spotify and Apple Music itself, by ISRC or by title, artists, version, language and length. Without a safe match it shows no link. YouTube Music shows as available without a link.
+- **Tidal and Amazon albums (GitHub: #33)** Both open and download again. The track list comes from the public album pages. Pasted track links of both services show their title and artist again.
+- **Pasted links (GitHub: #33)** Download Track now uses the pasted link when no platform is selected. Pandora links, and Qobuz links with known track data, can be downloaded from the Resolve screen. Short Qobuz links such as `open.qobuz.com/track/123` are accepted.
 - **Audio preview (GitHub: #32)** Previews now play, and the button keeps its size. A second click stops a preview. The sound also stops when the track window closes or a new search starts.
 - **Search status (GitHub: #27)** A text search reports the status, error and response time of its 13 searches in `source_status`. The UI names a service when all its searches failed. Before, most failures looked like "no results". The server log has one warning for each failed search.
 - **Search retries (GitHub: #27)** The app retries a source up to 2 times after HTTP 429, 500, 502, 503 or 504 and after a connection error. It does not retry after a timeout or after 5 seconds. Tidal uses its next gateway instead. A search without results no longer runs twice.
@@ -43,7 +46,6 @@
 - **Faster Tidal lookup** The app uses the first gateway answer and does not wait for the other gateways.
 - **Deezer albums** Download Album now works for Deezer. The album view now includes all tracks (up to 500). Deezer errors now show as clear messages.
 - **ISRC detection** A search counts as an ISRC only when it has the ISRC format. Other 12-character searches now run as text searches.
-- **Tidal albums** The app now shows an error, because SongLink closed its public API.
 - **YouTube yt-dlp SABR format failure** — Stop forcing the affected `android,web` player clients. yt-dlp now uses its default clients plus the `tv` client, which restores extractable audio formats when YouTube's `web` client returns SABR-only streams.
 - **Download source selection** — A platform selected in URL resolution is now passed into the download queue and used exclusively; a failed selected provider no longer silently downloads through another service. Global YouTube Music and SoundCloud preferences are also honored, and YouTube URLs are no longer mislabeled as SoundCloud downloads.
 - **URL metadata propagation** — URL resolution now fetches metadata from supported direct providers (YouTube/SoundCloud, Spotify, Amazon Music, Deezer, and Apple Music) and forwards cover, duration, year, and track fields to downloads. Metadata lookup errors are logged and surfaced in the resolver UI; URL placeholders are no longer embedded as track titles.
