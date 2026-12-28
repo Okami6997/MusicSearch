@@ -232,6 +232,7 @@
     }
 
     window.sfCloseSectionModal = function () {
+        _stopPreview();
         $("#section-modal").classList.add("hidden");
         document.body.style.overflow = "";
         _sectionModalKey = null;
@@ -374,6 +375,7 @@
         _searchState = { q, doneSections: new Set(), rendered: false };
 
         // Show loading skeleton
+        _latestSearchPayload = null;
         showLoading();
         if (searchFilters) searchFilters.classList.remove("hidden");
 
@@ -601,6 +603,7 @@
         const results = $("#search-results");
         const list = $("#tracks-list");
         results.classList.remove("hidden");
+        _renderUnavailable();
 
         const visibleTracks = _isSectionEnabled("tracks") ? _applyServiceFiltersToTracks(tracks) : [];
         const visibleArtists = _isSectionEnabled("artists") ? _applyServiceFiltersToItems(artists) : [];
@@ -638,6 +641,20 @@
         list.innerHTML = html;
     }
 
+    // Names a service only when every one of its tasks failed. Keys match the filter modal.
+    function _renderUnavailable() {
+        const names = { qobuz: "Qobuz", itunes: "Apple Music", youtube: "YouTube Music", deezer: "Deezer",
+            soundcloud: "SoundCloud", tidal: "Tidal", spotify: "Spotify", amazon: "Amazon Music" };
+        const status = Object.entries(_latestSearchPayload?.source_status || {});
+        const failed = Object.keys(names).filter((service) => {
+            const tasks = status.filter(([task]) => task.startsWith(`${service}_`));
+            return tasks.length && tasks.every(([, t]) => t.status !== "healthy") && _isServiceEnabled({ source: service });
+        });
+        const line = $("#search-unavailable");
+        line.textContent = failed.length ? `Not available: ${failed.map((s) => names[s]).join(", ")}` : "";
+        line.classList.toggle("hidden", !failed.length);
+    }
+
     async function loadMoreSearch() {
         // Search API is now single-call and non-paginated.
         return;
@@ -647,6 +664,7 @@
         hideAll();
         const results = $("#search-results");
         const list = $("#tracks-list");
+        _renderUnavailable();
         const visibleTracks = _isSectionEnabled("tracks") ? _applyServiceFiltersToTracks(tracks) : [];
         const visibleArtists = _isSectionEnabled("artists") ? _applyServiceFiltersToItems(artists) : [];
         const visibleAlbums = _isSectionEnabled("albums") ? _applyServiceFiltersToItems(albums) : [];
@@ -2169,58 +2187,56 @@
     }
 
     // ── Preview Player ────────────────────────────────────────
-    let _currentPreviewBtn = null;
+    const PREVIEW_PLAY_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
+    const PREVIEW_PAUSE_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
+    const PREVIEW_SPINNER_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="20" stroke-dashoffset="10"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1s" repeatCount="indefinite"/></circle></svg>';
+
+    let _preview = null;
+    function _endPreview() {
+        const { btn } = _preview;
+        _preview = null;
+        btn.classList.remove("playing", "loading");
+        btn.innerHTML = PREVIEW_PLAY_SVG;
+    }
+
+    function _stopPreview() {
+        if (!_preview) return;
+        _endPreview();
+        document.getElementById("preview-player").pause();
+    }
+
     window.sfTogglePreview = function (url, btn) {
         const player = document.getElementById("preview-player");
         if (!url || !player) return;
 
-        // If same track is playing, pause it
-        if (_currentPreviewBtn === btn && !player.paused) {
-            player.pause();
-            btn.classList.remove("playing", "loading");
-            btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
-            _currentPreviewBtn = null;
-            return;
-        }
+        const previous = _preview?.btn;
+        _stopPreview();
+        if (previous === btn) return;
 
-        // Stop previous track
-        if (_currentPreviewBtn && _currentPreviewBtn !== btn) {
-            _currentPreviewBtn.classList.remove("playing", "loading");
-            _currentPreviewBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
-        }
+        // Late events of a replaced preview must not touch the new one.
+        const preview = _preview = { btn };
+        const end = () => {
+            if (_preview !== preview) return false;
+            _endPreview();
+            return true;
+        };
+        const fail = () => {
+            if (end()) toast("Preview unavailable — try again later", "error");
+        };
 
-        // Show loading state while buffering
-        btn.classList.remove("playing");
         btn.classList.add("loading");
-        btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="20" stroke-dashoffset="10"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1s" repeatCount="indefinite"/></circle></svg>';
-        _currentPreviewBtn = btn;
+        btn.innerHTML = PREVIEW_SPINNER_SVG;
         player.src = url;
+        player.onerror = fail;
+        player.onended = end;
 
-        player.oncanplay = () => {
-            player.play().then(() => {
-                btn.classList.remove("loading");
-                btn.classList.add("playing");
-                btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
-            }).catch(() => {
-                btn.classList.remove("loading", "playing");
-                btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
-                _currentPreviewBtn = null;
-                toast("Preview unavailable — try again later", "error");
-            });
-        };
-
-        player.onerror = () => {
-            btn.classList.remove("loading", "playing");
-            btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
-            _currentPreviewBtn = null;
-            toast("Preview unavailable — try again later", "error");
-        };
-
-        player.onended = () => {
-            btn.classList.remove("loading", "playing");
-            btn.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>';
-            _currentPreviewBtn = null;
-        };
+        // play() must run inside the click: with preload="none" nothing loads before it.
+        player.play().then(() => {
+            if (_preview !== preview) return;
+            btn.classList.remove("loading");
+            btn.classList.add("playing");
+            btn.innerHTML = PREVIEW_PAUSE_SVG;
+        }).catch((err) => (err.name === "AbortError" ? end() : fail()));
     };
 
     function previewBtn(previewUrl) {

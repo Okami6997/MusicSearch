@@ -13,9 +13,67 @@ import re
 import time
 import uuid
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 import requests
+from urllib3.exceptions import ReadTimeoutError
+
+RETRY_STATUSES = (429, 500, 502, 503, 504)
+RETRY_BUDGET = 5  # seconds; a slow failure is not tried again
+
+
+def _is_timeout(exc: Exception) -> bool:
+    # A read timeout while the body loads arrives as a ConnectionError.
+    return isinstance(exc, requests.Timeout) or (
+        isinstance(exc, requests.ConnectionError)
+        and bool(exc.args)
+        and isinstance(exc.args[0], ReadTimeoutError)
+    )
+
+
+def call_with_retries(func):
+    """Call func, and retry up to 2 times on transient HTTP and connection failures."""
+    start = time.monotonic()
+    for delay in (0.5, 1.0):
+        try:
+            return func()
+        except requests.HTTPError as exc:
+            if exc.response is None or exc.response.status_code not in RETRY_STATUSES:
+                raise
+            if time.monotonic() - start > RETRY_BUDGET:
+                raise
+        except requests.ConnectionError as exc:
+            if _is_timeout(exc):
+                raise
+            if time.monotonic() - start > RETRY_BUDGET:
+                raise
+        time.sleep(delay)
+    return func()
+
+
+def classify_search_error(exc: Exception) -> tuple[str, str]:
+    """Map an exception to a (status, error text) pair.
+
+    The text of a requests error is not used, because it holds the URL with the query.
+    """
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        code = exc.response.status_code
+        if code == 429:
+            status = "rate_limited"
+        elif code in (401, 403):
+            status = "blocked"
+        else:
+            status = "degraded" if code >= 500 else "error"
+        return status, f"HTTP {code}"
+    if _is_timeout(exc):
+        return "degraded", "timeout"
+    if isinstance(exc, requests.ConnectionError):
+        return "degraded", "connection error"
+    if isinstance(exc, requests.JSONDecodeError):
+        return "error", "invalid JSON response"
+    if isinstance(exc, requests.RequestException):
+        return "error", type(exc).__name__
+    return "error", str(exc) or type(exc).__name__
 
 
 class AmazonSearchClient:
@@ -71,7 +129,7 @@ class AmazonSearchClient:
             artist_text = self._text_value(obj.get("secondaryText") or obj.get("subsequentText"))
             image_url = obj.get("image") if isinstance(obj.get("image"), str) else ""
             observer = ((obj.get("iconButton") or {}).get("observer") or {})
-            storage_key = observer.get("storageKey", "") if isinstance(observer, dict) else ""
+            storage_key = (observer.get("storageKey") or "") if isinstance(observer, dict) else ""
 
             track_asin = ""
             album_asin = ""
@@ -99,75 +157,73 @@ class AmazonSearchClient:
         return results
 
     def search_tracks(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
-        try:
-            base_url = "https://music.amazon.com"
-            host = urlparse(base_url).netloc
-            cfg = self._fetch_public_config(base_url)
-            request_id = str(uuid.uuid4())
-            timestamp_ms = str(int(time.time() * 1000))
-            headers = {
-                "User-Agent": self.UA,
-                "Content-Type": "application/json",
-                "Referer": f"{base_url}/search/{query.replace(' ', '+')}?filter=IsLibrary%257Cfalse&sc=none",
-                "Origin": base_url,
-            }
-            inner_headers = json.dumps({
-                "x-amzn-authentication": json.dumps({
-                    "interface": "ClientAuthenticationInterface.v1_0.ClientTokenElement",
-                    "accessToken": cfg.get("accessToken", ""),
-                }, separators=(",", ":")),
-                "x-amzn-device-model": "WEBPLAYER",
-                "x-amzn-device-width": "1920",
-                "x-amzn-device-family": "WebPlayer",
-                "x-amzn-device-id": cfg["deviceId"],
-                "x-amzn-user-agent": self.UA,
-                "x-amzn-session-id": cfg["sessionId"],
-                "x-amzn-device-height": "1080",
-                "x-amzn-request-id": request_id,
-                "x-amzn-device-language": cfg.get("displayLanguage", "en_US"),
-                "x-amzn-currency-of-preference": self._currency_for_host(host),
-                "x-amzn-os-version": "1.0",
-                "x-amzn-application-version": cfg.get("version", "1.0"),
-                "x-amzn-device-time-zone": "UTC",
-                "x-amzn-timestamp": timestamp_ms,
-                "x-amzn-csrf": json.dumps({
-                    "interface": "CSRFInterface.v1_0.CSRFHeaderElement",
-                    "token": cfg["csrf"]["token"],
-                    "timestamp": cfg["csrf"]["ts"],
-                    "rndNonce": cfg["csrf"]["rnd"],
-                }, separators=(",", ":")),
-                "x-amzn-music-domain": host,
-                "x-amzn-page-url": f"{base_url}/search/{query.replace(' ', '+')}",
-                "x-amzn-referer": "",
-                "x-amzn-affiliate-tags": "",
-                "x-amzn-ref-marker": "",
-                "x-amzn-weblab-id-overrides": "",
-                "x-amzn-video-player-token": "",
-                "x-amzn-feature-flags": "hd-supported,uhd-supported",
-                "x-amzn-has-profile-id": "",
-                "x-amzn-age-band": "",
-            })
-            payload = {
-                "filter": '{"IsLibrary":["false"]}',
-                "keyword": json.dumps({
-                    "interface": "Web.TemplatesInterface.v1_0.Touch.SearchTemplateInterface.SearchKeywordClientInformation",
-                    "keyword": query,
-                }, separators=(",", ":")),
-                "suggestedKeyword": query,
-                "userHash": json.dumps({"level": "ANONYMOUS"}, separators=(",", ":")),
-                "headers": inner_headers,
-            }
-            resp = self.session.post(
-                "https://na.web.skill.music.a2z.com/api/showSearch",
-                json=payload,
-                headers=headers,
-                timeout=self.timeout,
-            )
-            if resp.status_code != 200:
-                return []
-            data = resp.json()
-        except Exception:
-            return []
+        base_url = "https://music.amazon.com"
+        host = urlparse(base_url).netloc
+        cfg = self._fetch_public_config(base_url)
+        # Header values must be latin-1, so the query goes into URLs percent-encoded.
+        quoted = quote_plus(query)
+        request_id = str(uuid.uuid4())
+        timestamp_ms = str(int(time.time() * 1000))
+        headers = {
+            "User-Agent": self.UA,
+            "Content-Type": "application/json",
+            "Referer": f"{base_url}/search/{quoted}?filter=IsLibrary%257Cfalse&sc=none",
+            "Origin": base_url,
+        }
+        inner_headers = json.dumps({
+            "x-amzn-authentication": json.dumps({
+                "interface": "ClientAuthenticationInterface.v1_0.ClientTokenElement",
+                "accessToken": cfg.get("accessToken", ""),
+            }, separators=(",", ":")),
+            "x-amzn-device-model": "WEBPLAYER",
+            "x-amzn-device-width": "1920",
+            "x-amzn-device-family": "WebPlayer",
+            "x-amzn-device-id": cfg["deviceId"],
+            "x-amzn-user-agent": self.UA,
+            "x-amzn-session-id": cfg["sessionId"],
+            "x-amzn-device-height": "1080",
+            "x-amzn-request-id": request_id,
+            "x-amzn-device-language": cfg.get("displayLanguage", "en_US"),
+            "x-amzn-currency-of-preference": self._currency_for_host(host),
+            "x-amzn-os-version": "1.0",
+            "x-amzn-application-version": cfg.get("version", "1.0"),
+            "x-amzn-device-time-zone": "UTC",
+            "x-amzn-timestamp": timestamp_ms,
+            "x-amzn-csrf": json.dumps({
+                "interface": "CSRFInterface.v1_0.CSRFHeaderElement",
+                "token": cfg["csrf"]["token"],
+                "timestamp": cfg["csrf"]["ts"],
+                "rndNonce": cfg["csrf"]["rnd"],
+            }, separators=(",", ":")),
+            "x-amzn-music-domain": host,
+            "x-amzn-page-url": f"{base_url}/search/{quoted}",
+            "x-amzn-referer": "",
+            "x-amzn-affiliate-tags": "",
+            "x-amzn-ref-marker": "",
+            "x-amzn-weblab-id-overrides": "",
+            "x-amzn-video-player-token": "",
+            "x-amzn-feature-flags": "hd-supported,uhd-supported",
+            "x-amzn-has-profile-id": "",
+            "x-amzn-age-band": "",
+        })
+        payload = {
+            "filter": '{"IsLibrary":["false"]}',
+            "keyword": json.dumps({
+                "interface": "Web.TemplatesInterface.v1_0.Touch.SearchTemplateInterface.SearchKeywordClientInformation",
+                "keyword": query,
+            }, separators=(",", ":")),
+            "suggestedKeyword": query,
+            "userHash": json.dumps({"level": "ANONYMOUS"}, separators=(",", ":")),
+            "headers": inner_headers,
+        }
+        resp = self.session.post(
+            "https://na.web.skill.music.a2z.com/api/showSearch",
+            json=payload,
+            headers=headers,
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
 
         seen_asins: set[str] = set()
         track_info_list = self._extract_track_info(data, seen_asins)
@@ -344,53 +400,48 @@ class SpotifySearchClient:
         return uri.rstrip("/").split("/")[-1]
 
     def search_tracks(self, query: str, limit: int = 10, offset: int = 0) -> list[dict[str, Any]]:
-        try:
-            self._fetch_client_token()
-            payload = {
-                "variables": {
-                    "searchTerm": query,
-                    "offset": max(0, int(offset)),
-                    "limit": max(1, min(int(limit), 50)),
-                    "numberOfTopResults": 5,
-                    "includeAudiobooks": True,
-                    "includeArtistHasConcertsField": False,
-                    "includePreReleases": True,
-                    "includeAuthors": False,
-                    "includeEpisodeContentRatingsV2": False,
-                },
-                "operationName": "searchDesktop",
-                "extensions": {
-                    "persistedQuery": {
-                        "version": 1,
-                        "sha256Hash": self.SEARCH_SHA256,
-                    }
-                },
-            }
-            resp = self.session.post(
-                "https://api-partner.spotify.com/pathfinder/v2/query",
-                json=payload,
-                headers={
-                    "User-Agent": self.UA,
-                    "Accept": "application/json",
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self._access_token}",
-                    "Client-Token": self._client_token,
-                    "Spotify-App-Version": self._client_version,
-                    "Origin": "https://open.spotify.com",
-                    "Referer": "https://open.spotify.com/",
-                },
-                timeout=self.timeout,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except Exception:
-            return []
+        self._fetch_client_token()
+        payload = {
+            "variables": {
+                "searchTerm": query,
+                "offset": max(0, int(offset)),
+                "limit": max(1, min(int(limit), 50)),
+                "numberOfTopResults": 5,
+                "includeAudiobooks": True,
+                "includeArtistHasConcertsField": False,
+                "includePreReleases": True,
+                "includeAuthors": False,
+                "includeEpisodeContentRatingsV2": False,
+            },
+            "operationName": "searchDesktop",
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": self.SEARCH_SHA256,
+                }
+            },
+        }
+        resp = self.session.post(
+            "https://api-partner.spotify.com/pathfinder/v2/query",
+            json=payload,
+            headers={
+                "User-Agent": self.UA,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self._access_token}",
+                "Client-Token": self._client_token,
+                "Spotify-App-Version": self._client_version,
+                "Origin": "https://open.spotify.com",
+                "Referer": "https://open.spotify.com/",
+            },
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
 
         items = (
-            (data.get("data") or {})
-            .get("searchV2", {})
-            .get("tracksV2", {})
-            .get("items", [])
+            (((data.get("data") or {}).get("searchV2") or {}).get("tracksV2") or {})
+            .get("items") or []
         )
         out: list[dict[str, Any]] = []
         for node in items:
@@ -411,7 +462,7 @@ class SpotifySearchClient:
             cover_sources = ((album_obj.get("coverArt") or {}).get("sources") or [])
             cover = ""
             if cover_sources:
-                cover = cover_sources[0].get("url", "") or ""
+                cover = (cover_sources[0] or {}).get("url", "") or ""
 
             duration_ms = int((track_data.get("duration") or {}).get("totalMilliseconds", 0) or 0)
             title = track_data.get("name", "") or ""
@@ -440,53 +491,48 @@ class SpotifySearchClient:
 
     def search_albums(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
         """Search Spotify albums via pathfinder endpoint."""
-        try:
-            self._fetch_client_token()
-            payload = {
-                "variables": {
-                    "searchTerm": query,
-                    "offset": 0,
-                    "limit": max(1, min(int(limit), 50)),
-                    "numberOfTopResults": 5,
-                    "includeAudiobooks": True,
-                    "includeArtistHasConcertsField": False,
-                    "includePreReleases": True,
-                    "includeAuthors": False,
-                    "includeEpisodeContentRatingsV2": False,
-                },
-                "operationName": "searchDesktop",
-                "extensions": {
-                    "persistedQuery": {
-                        "version": 1,
-                        "sha256Hash": self.SEARCH_SHA256,
-                    }
-                },
-            }
-            resp = self.session.post(
-                "https://api-partner.spotify.com/pathfinder/v2/query",
-                json=payload,
-                headers={
-                    "User-Agent": self.UA,
-                    "Accept": "application/json",
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {self._access_token}",
-                    "Client-Token": self._client_token,
-                    "Spotify-App-Version": self._client_version,
-                    "Origin": "https://open.spotify.com",
-                    "Referer": "https://open.spotify.com/",
-                },
-                timeout=self.timeout,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except Exception:
-            return []
+        self._fetch_client_token()
+        payload = {
+            "variables": {
+                "searchTerm": query,
+                "offset": 0,
+                "limit": max(1, min(int(limit), 50)),
+                "numberOfTopResults": 5,
+                "includeAudiobooks": True,
+                "includeArtistHasConcertsField": False,
+                "includePreReleases": True,
+                "includeAuthors": False,
+                "includeEpisodeContentRatingsV2": False,
+            },
+            "operationName": "searchDesktop",
+            "extensions": {
+                "persistedQuery": {
+                    "version": 1,
+                    "sha256Hash": self.SEARCH_SHA256,
+                }
+            },
+        }
+        resp = self.session.post(
+            "https://api-partner.spotify.com/pathfinder/v2/query",
+            json=payload,
+            headers={
+                "User-Agent": self.UA,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self._access_token}",
+                "Client-Token": self._client_token,
+                "Spotify-App-Version": self._client_version,
+                "Origin": "https://open.spotify.com",
+                "Referer": "https://open.spotify.com/",
+            },
+            timeout=self.timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
 
         items = (
-            (data.get("data") or {})
-            .get("searchV2", {})
-            .get("albumsV2", {})
-            .get("items", [])
+            (((data.get("data") or {}).get("searchV2") or {}).get("albumsV2") or {})
+            .get("items") or []
         )
         out: list[dict[str, Any]] = []
         for node in items:
@@ -509,6 +555,7 @@ class SpotifySearchClient:
             cover_sources = ((album_data.get("coverArt") or {}).get("sources") or [])
             cover = ""
             for src in cover_sources:
+                src = src or {}
                 url = src.get("url", "")
                 if url:
                     cover = url

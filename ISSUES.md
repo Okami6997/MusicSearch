@@ -57,7 +57,10 @@
 - [x] Fix the download queue: batch order after a cancel, cancel during a download, 5 busy slots, preferred source in cooldown, Clear Completed.
 - [x] Keep settings and the gateway list in the data folder, with a `/data` volume in Docker.
 - [x] Fix Deezer albums, ISRC detection and Tidal lookup speed, and show an error for Tidal albums.
+- [x] Fix the audio preview and the size of its button (GitHub: #32).
+- [x] Make search failures visible and stable: status of each source, retries, next Tidal gateway, ISRC search, multilingual tests (GitHub: #27).
 - [ ] Replace SongLink, which closed its public API.
+- [ ] Repair the Amazon Music search. Amazon removed the `csrf` field from its public `config.json`.
 - [ ] Integrate with Spotify API for metadata retrieval
 - [ ] Create a user-friendly interface for selecting download options
 - [ ] Implement error handling for failed downloads
