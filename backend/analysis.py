@@ -66,11 +66,12 @@ def get_audio_duration(filepath: str) -> float:
     try:
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "a:0",
-             "-show_entries", "stream=duration",
+             "-show_entries", "stream=duration:format=duration",
              "-of", "default=noprint_wrappers=1:nokey=1", filepath],
             capture_output=True, text=True, timeout=30,
         )
-        return float(r.stdout.strip()) if r.stdout.strip() else 0.0
+        # Some containers give the length only for the whole file.
+        return next((float(v) for v in r.stdout.split() if v != "N/A"), 0.0)
     except Exception:
         return 0.0
 

@@ -1,5 +1,6 @@
-"""Metadata embedding for audio files (FLAC, MP3, M4A)."""
+"""Metadata embedding for audio files (FLAC, Opus, MP3, M4A)."""
 
+import base64
 import os
 from dataclasses import dataclass, field
 
@@ -8,6 +9,7 @@ from mutagen.flac import FLAC, Picture
 from mutagen.id3 import (ID3, APIC, TIT2, TPE1, TALB, TPE2, TDRC,
                           TRCK, TPOS, TCOP, TPUB, TSRC, TCON, USLT)
 from mutagen.mp4 import MP4, MP4Cover
+from mutagen.oggopus import OggOpus
 
 
 @dataclass
@@ -31,8 +33,8 @@ class Metadata:
 
 def embed_metadata(filepath: str, meta: Metadata, cover_path: str = "") -> None:
     ext = os.path.splitext(filepath)[1].lower()
-    if ext == ".flac":
-        _embed_flac(filepath, meta, cover_path)
+    if ext in (".flac", ".opus"):
+        _embed_vorbis(filepath, meta, cover_path)
     elif ext == ".mp3":
         _embed_mp3(filepath, meta, cover_path)
     elif ext in (".m4a", ".mp4", ".aac"):
@@ -41,8 +43,9 @@ def embed_metadata(filepath: str, meta: Metadata, cover_path: str = "") -> None:
         raise ValueError(f"Unsupported format: {ext}")
 
 
-def _embed_flac(fp: str, m: Metadata, cover: str) -> None:
-    a = FLAC(fp)
+def _embed_vorbis(fp: str, m: Metadata, cover: str) -> None:
+    opus = fp.lower().endswith(".opus")
+    a = OggOpus(fp) if opus else FLAC(fp)
     _set = lambda k, v: a.__setitem__(k, v) if v else None
     _set("TITLE", m.title)
     _set("ARTIST", m.artist)
@@ -70,8 +73,11 @@ def _embed_flac(fp: str, m: Metadata, cover: str) -> None:
         pic.desc = "Cover"
         with open(cover, "rb") as f:
             pic.data = f.read()
-        a.clear_pictures()
-        a.add_picture(pic)
+        if opus:
+            a["METADATA_BLOCK_PICTURE"] = base64.b64encode(pic.write()).decode("ascii")
+        else:
+            a.clear_pictures()
+            a.add_picture(pic)
     a.save()
 
 

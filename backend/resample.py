@@ -180,7 +180,8 @@ def _resample_subprocess(input_files: list[str], sample_rate: str,
                 args += ["-c:a", "flac"]
             if sample_rate:
                 args += ["-ar", sample_rate]
-            args += ["-map_metadata", "0", output_file]
+            # Opus keeps its tags in the audio stream, the other formats in the file.
+            args += ["-map_metadata", "0", "-map_metadata:g", "0:s:0", output_file]
 
             r = subprocess.run(args, capture_output=True, timeout=600)
             if r.returncode != 0:

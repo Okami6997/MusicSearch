@@ -1,9 +1,10 @@
-"""YouTube Music downloader - downloads tracks via proxy APIs (lossy MP3)."""
+"""YouTube Music and SoundCloud downloader (yt-dlp, with proxy APIs as fallback)."""
 
 import os
 import re
 import shutil
 import sys
+import tempfile
 from urllib.parse import quote
 
 import requests
@@ -12,9 +13,9 @@ from .upstream_proxy_registry import provider_overrides
 
 
 class YouTubeDownloader:
-    """Download audio from YouTube Music via SpotubeDL / Cobalt proxy APIs.
+    """Download the original audio stream (Opus or M4A) via yt-dlp.
 
-    Output is MP3 320kbps (YouTube does not offer lossless).
+    The SpotubeDL / Cobalt proxy APIs are the fallback and give MP3.
     Use as a last-resort fallback after Tidal/Qobuz/Amazon.
     """
 
@@ -459,97 +460,46 @@ class YouTubeDownloader:
 
     # ── Download APIs ────────────────────────────────────────────
 
-    def _download_with_ytdlp(self, video_id: str, output_path: str,
-                              progress_cb=None) -> str:
-        """Download audio via yt-dlp (primary engine). Returns output_path."""
+    def _run_ytdlp(self, url: str, output_base: str) -> str:
+        """Download the best audio stream and keep its format. Returns the file path."""
         import subprocess
         from .proxy_config import get_proxy
 
-        ytdlp_cmd = self._ytdlp_base_cmd()
-
-        url = f"https://music.youtube.com/watch?v={video_id}"
-        tmp_template = os.path.splitext(output_path)[0] + ".%(ext)s"
-        cmd = [
-            *ytdlp_cmd,
-            *self._yt_dlp_common_args(),
-            "--no-playlist",
-            "--extract-audio",
-            "--audio-format", "mp3",
-            "--audio-quality", "0",
-            "--output", tmp_template,
-            "--no-progress",
-            "--quiet",
-        ]
-        proxy = get_proxy()
-        if proxy:
-            cmd += ["--proxy", proxy]
-        node_path = shutil.which("node")
-        if node_path:
-            cmd += ["--js-runtimes", f"node:{node_path}"]
-        cmd.append(url)
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        # On the same disk, so the last step is one rename. The path itself stays out of
+        # the command, because yt-dlp expands % and $ in it.
+        with tempfile.TemporaryDirectory(prefix=".download-", dir=os.path.dirname(output_base)) as tmp:
+            cmd = [
+                *self._ytdlp_base_cmd(),
+                *self._yt_dlp_common_args(),
+                "--no-playlist",
+                "--format", "bestaudio/best",
+                "--extract-audio",
+                # "best" copies the stream. Only uncompressed files are encoded, without a loss.
+                "--audio-format", "wav>flac/aiff>flac/aif>flac/best",
+                "--output", "audio.%(ext)s",
+                "--no-progress",
+                "--quiet",
+            ]
+            proxy = get_proxy()
+            if proxy:
+                cmd += ["--proxy", proxy]
+            node_path = shutil.which("node")
+            if node_path:
+                cmd += ["--js-runtimes", f"node:{node_path}"]
+            cmd.append(url)
+            try:
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=tmp)
+            except subprocess.TimeoutExpired:
+                raise ValueError("yt-dlp timed out")
             if result.returncode != 0:
-                raise ValueError(f"yt-dlp exited {result.returncode}: {result.stderr.strip()}")
-            if os.path.exists(output_path):
-                return output_path
-            base = os.path.splitext(output_path)[0]
-            for ext in (".mp3", ".m4a", ".opus", ".webm"):
-                candidate = base + ext
-                if os.path.exists(candidate):
-                    if candidate != output_path:
-                        os.rename(candidate, output_path)
-                    return output_path
-            raise ValueError("yt-dlp finished but output file not found")
-        except subprocess.TimeoutExpired:
-            raise ValueError("yt-dlp timed out")
-
-    def _download_with_ytdlp_search(self, track_name: str, artist_name: str,
-                                     output_path: str, progress_cb=None) -> str:
-        """Use yt-dlp ytsearch to find and download a track by text. Returns output_path."""
-        import subprocess
-        from .proxy_config import get_proxy
-
-        ytdlp_cmd = self._ytdlp_base_cmd()
-
-        query = f"{track_name} {artist_name} audio"
-        tmp_template = os.path.splitext(output_path)[0] + ".%(ext)s"
-        cmd = [
-            *ytdlp_cmd,
-            *self._yt_dlp_common_args(),
-            "--no-playlist",
-            "--extract-audio",
-            "--audio-format", "mp3",
-            "--audio-quality", "0",
-            "--output", tmp_template,
-            "--no-progress",
-            "--quiet",
-            f"ytsearch1:{query}",
-        ]
-        proxy = get_proxy()
-        if proxy:
-            cmd.insert(-1, "--proxy")
-            cmd.insert(-1, proxy)
-        node_path = shutil.which("node")
-        if node_path:
-            cmd.insert(-1, "--js-runtimes")
-            cmd.insert(-1, f"node:{node_path}")
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-            if result.returncode != 0:
-                raise ValueError(f"yt-dlp search exited {result.returncode}: {result.stderr.strip()}")
-            if os.path.exists(output_path):
-                return output_path
-            base = os.path.splitext(output_path)[0]
-            for ext in (".mp3", ".m4a", ".opus", ".webm"):
-                candidate = base + ext
-                if os.path.exists(candidate):
-                    if candidate != output_path:
-                        os.rename(candidate, output_path)
-                    return output_path
-            raise ValueError("yt-dlp search finished but output file not found")
-        except subprocess.TimeoutExpired:
-            raise ValueError("yt-dlp search timed out")
+                errors = [line for line in result.stderr.splitlines() if line.startswith("ERROR:")]
+                raise ValueError(errors[-1] if errors else f"yt-dlp exited {result.returncode}")
+            files = os.listdir(tmp)
+            if len(files) != 1:
+                raise ValueError("yt-dlp finished but output file not found")
+            path = self._free_path(output_base, os.path.splitext(files[0])[1])
+            os.rename(os.path.join(tmp, files[0]), path)
+            return path
 
     def _request_spotube_dl(self, video_id: str) -> str:
         """Try SpotubeDL proxy engines for an MP3 download URL."""
@@ -630,26 +580,19 @@ class YouTubeDownloader:
         """Download a track from a YouTube Music URL.
 
         Tries yt-dlp first (reliable, maintained), falls back to
-        SpotubeDL/Cobalt proxy APIs. Returns the path to the MP3 file.
+        SpotubeDL/Cobalt proxy APIs, which give MP3. Returns the file path.
         """
         video_id = self.extract_video_id(youtube_url)
-
-        if not filename:
-            filename = f"{video_id}.mp3"
-        if not filename.endswith(".mp3"):
-            filename = os.path.splitext(filename)[0] + ".mp3"
-
-        os.makedirs(output_dir, exist_ok=True)
-        output_path = os.path.join(output_dir, filename)
+        output_base = self._output_base(output_dir, filename or f"{video_id}.mp3")
 
         errors = []
         try:
-            return self._download_with_ytdlp(video_id, output_path, progress_cb)
+            return self._run_ytdlp(f"https://music.youtube.com/watch?v={video_id}", output_base)
         except Exception as e:
             errors.append(f"yt-dlp: {e}")
 
         try:
-            return self._download_via_proxy(video_id, output_path, progress_cb)
+            return self._download_via_proxy(video_id, self._free_path(output_base, ".mp3"), progress_cb)
         except Exception as e:
             errors.append(f"proxy: {e}")
 
@@ -658,58 +601,20 @@ class YouTubeDownloader:
     def download_external_url(self, media_url: str, output_dir: str,
                               filename: str = "", progress_cb=None) -> str:
         """Download audio from an arbitrary URL (e.g., SoundCloud) via yt-dlp."""
-        import subprocess
-        from .proxy_config import get_proxy
+        return self._run_ytdlp(media_url, self._output_base(output_dir, filename or "external.mp3"))
 
-        ytdlp_cmd = self._ytdlp_base_cmd()
+    @staticmethod
+    def _free_path(base: str, ext: str) -> str:
+        path, number = base + ext, 0
+        while os.path.exists(path):
+            number += 1
+            path = f"{base} ({number}){ext}"
+        return path
 
-        if not filename:
-            filename = "external.mp3"
-        if not filename.endswith(".mp3"):
-            filename = os.path.splitext(filename)[0] + ".mp3"
-
+    @staticmethod
+    def _output_base(output_dir: str, filename: str) -> str:
         os.makedirs(output_dir, exist_ok=True)
-        output_path = os.path.join(output_dir, filename)
-        tmp_template = os.path.splitext(output_path)[0] + ".%(ext)s"
-
-        cmd = [
-            *ytdlp_cmd,
-            *self._yt_dlp_common_args(),
-            "--no-playlist",
-            "--extract-audio",
-            "--audio-format", "mp3",
-            "--audio-quality", "0",
-            "--output", tmp_template,
-            "--no-progress",
-            "--quiet",
-            media_url,
-        ]
-        proxy = get_proxy()
-        if proxy:
-            cmd.insert(-1, "--proxy")
-            cmd.insert(-1, proxy)
-
-        node_path = shutil.which("node")
-        if node_path:
-            cmd.insert(-1, "--js-runtimes")
-            cmd.insert(-1, f"node:{node_path}")
-
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-            if result.returncode != 0:
-                raise ValueError(f"yt-dlp exited {result.returncode}: {result.stderr.strip()}")
-            if os.path.exists(output_path):
-                return output_path
-            base = os.path.splitext(output_path)[0]
-            for ext in (".mp3", ".m4a", ".opus", ".webm"):
-                candidate = base + ext
-                if os.path.exists(candidate):
-                    if candidate != output_path:
-                        os.rename(candidate, output_path)
-                    return output_path
-            raise ValueError("yt-dlp finished but output file not found")
-        except subprocess.TimeoutExpired:
-            raise ValueError("yt-dlp timed out")
+        return os.path.join(output_dir, os.path.splitext(filename)[0])
 
     def search_and_download(self, track_name: str, artist_name: str,
                             output_dir: str, filename: str = "",
@@ -719,17 +624,12 @@ class YouTubeDownloader:
         Tries yt-dlp ytsearch first (no URL needed), falls back to
         HTML scrape + download_track.
         """
-        if not filename:
-            filename = f"{track_name}.mp3"
-        if not filename.endswith(".mp3"):
-            filename = os.path.splitext(filename)[0] + ".mp3"
-        os.makedirs(output_dir, exist_ok=True)
-        output_path = os.path.join(output_dir, filename)
+        filename = filename or f"{track_name}.mp3"
 
         errors = []
         try:
-            return self._download_with_ytdlp_search(
-                track_name, artist_name, output_path, progress_cb)
+            return self._run_ytdlp(f"ytsearch1:{track_name} {artist_name} audio",
+                                   self._output_base(output_dir, filename))
         except Exception as e:
             errors.append(f"yt-dlp search: {e}")
 

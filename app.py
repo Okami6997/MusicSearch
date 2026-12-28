@@ -1513,6 +1513,13 @@ def cancel_task(task_id: str):
     return jsonify({"ok": True})
 
 
+@app.route("/api/queue/retry/<task_id>", methods=["POST"])
+def retry_task(task_id: str):
+    if not download_manager.retry_task(task_id):
+        return jsonify({"error": "This download cannot be started again"}), 409
+    return jsonify({"ok": True})
+
+
 @app.route("/api/queue/cancel-all", methods=["POST"])
 def cancel_all_tasks():
     download_manager.cancel_all()

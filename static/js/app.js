@@ -1884,6 +1884,11 @@
         await refreshQueue();
     };
 
+    window._sfRetryTask = async function(taskId) {
+        await fetch(`/api/queue/retry/${encodeURIComponent(taskId)}`, { method: "POST" });
+        await refreshQueue();
+    };
+
     async function refreshQueue() {
         try {
             const resp = await fetch("/api/queue");
@@ -1950,7 +1955,8 @@
                     ${t.status === "downloading" ? `<div class="queue-progress"><div class="queue-progress-bar" style="width:${jsNum(t.progress)}%"></div></div>` : ""}
                     ${t.status === "completed" && t.output_path ? `<div class="queue-path">${esc(t.output_path)}</div>` : ""}
                 </div>
-                ${stoppable.includes(t.status) ? `<button class="btn-stop-task" title="Stop download" onclick="window._sfCancelTask('${escJs(t.id)}')">&#x25A0;</button>` : ""}
+                ${["failed", "cancelled"].includes(t.status) ? `<button class="btn-stop-task btn-retry-task" title="Try again" onclick="window._sfRetryTask('${escJs(t.id)}')">&#x21BB;</button>` : ""}
+                ${stoppable.includes(t.status) || t.retry_at ? `<button class="btn-stop-task" title="Stop download" onclick="window._sfCancelTask('${escJs(t.id)}')">&#x25A0;</button>` : ""}
             </div>
         `).join("");
     }
@@ -1964,7 +1970,8 @@
             case "resampling": return "Resampling to Hi-Res...";
             case "embedding": return "Embedding metadata & lyrics...";
             case "completed": return `✓ Completed${t.source ? ' via ' + t.source : ''}`;
-            case "failed": return `✕ Failed: ${t.error}`;
+            case "failed": return `✕ Failed: ${t.error}`
+                + (t.retry_at ? ` (next try at ${new Date(t.retry_at * 1000).toLocaleTimeString()})` : "");
             case "cancelled": return "✕ Cancelled";
             default: return t.status;
         }
@@ -1991,7 +1998,8 @@
             // Refresh history if on history page
             if ($("#page-history").classList.contains("active")) loadHistory();
         }
-        if (data.status === "failed") toast(`"${data.title || data.url}" failed: ${data.error}`, "error");
+        // The app tries again by itself, so only the last failure is worth a message.
+        if (data.status === "failed" && !data.retry_at) toast(`"${data.title || data.url}" failed: ${data.error}`, "error");
         if (data.status === "cancelled") toast(`"${data.title || data.url}" cancelled`, "info");
     });
 
