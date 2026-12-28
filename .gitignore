@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 *.pyo
+*.patch
 .env
 music/
 *.egg-info/
