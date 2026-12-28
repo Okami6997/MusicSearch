@@ -4,38 +4,24 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SongsFetch</title>
-    <link rel="icon" type="image/jpeg" href="/static/img/site-fire.jpg">
-    <link rel="stylesheet" href="/static/css/style.css?v=20261228b">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23c2410c'/%3E%3Cpath d='M9 7l8 5-8 5z' fill='%23fff'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261229b">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.5/socket.io.min.js"></script>
 </head>
 <body>
 <div id="app">
-    <!-- Header -->
     <header class="header">
-        <div class="header-left">
-            <h1 class="logo">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
-                SongsFetch
-            </h1>
-        </div>
-        <nav class="nav-tabs">
-            <button class="nav-tab active" data-page="search">Search</button>
-            <button class="nav-tab" data-page="files">Files</button>
-            <button class="nav-tab" data-page="analysis">Analysis</button>
-            <button class="nav-tab" data-page="resample">Resample</button>
-            <button class="nav-tab" data-page="history">History</button>
+        <h1 class="logo"><a href="/"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8"/></svg>SongsFetch</a></h1>
+        <nav class="nav-tabs" aria-label="Main">
+            <button type="button" class="nav-tab active" data-page="search" aria-current="page"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg><span>Search</span></button>
+            <button type="button" class="nav-tab" data-page="files"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>Library</span></button>
+            <button type="button" class="nav-tab" data-page="analysis"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20v-8M10 20V4M16 20v-11M22 20v-5"/></svg><span>Analysis</span></button>
+            <button type="button" class="nav-tab" data-page="resample"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg><span>Convert</span></button>
+            <button type="button" class="nav-tab" data-page="history"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>History</span></button>
         </nav>
-        <div class="header-right">
-            <button id="btn-queue" class="icon-btn" title="Download Queue">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span id="queue-badge" class="badge hidden">0</span>
-            </button>
-            <button id="btn-check-update" class="icon-btn" title="Check for Updates">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 21h5v-5"/></svg>
-            </button>
-            <button id="btn-settings" class="icon-btn" title="Settings">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
-            </button>
+        <div class="header-actions">
+            <button type="button" id="btn-queue" class="btn-quiet" title="Download queue"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg><span class="btn-label">Queue</span><span id="queue-badge" class="badge hidden">0</span></button>
+            <button type="button" id="btn-settings" class="btn-quiet" title="Settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span class="btn-label">Settings</span></button>
         </div>
     </header>
 
@@ -44,131 +30,164 @@
 
         <!-- ═══ Search Page ═══ -->
         <div id="page-search" class="page active">
-            <div class="search-section">
-                <div class="tab-bar">
-                    <button class="tab active" data-tab="search-query">Search</button>
-                    <button class="tab" data-tab="search-url">Paste URL</button>
-                    <div id="search-filters" class="search-filters" aria-label="Search result filters">
-                        <button id="btn-search-filters" class="btn-ghost" type="button" aria-label="Search filters">
-                            <img src="/static/img/filter-icon.svg" width="16" height="16" alt="Filters">
-                        </button>
-                        <span id="search-filter-summary" class="search-filters-label">All sections and services</span>
+            <h2 class="start-title">Find your music</h2>
+            <form id="search-form" role="search">
+                <div class="search-bar">
+                    <input type="text" id="search-input" placeholder="Title, artist, ISRC or link" aria-label="Search or paste a link" aria-describedby="search-hint" autocomplete="off">
+                    <button type="submit" id="btn-search" class="btn-primary">Search</button>
+                </div>
+                <p id="search-hint" class="hint">Links work from Spotify, Apple Music, YouTube Music, Tidal, Amazon Music, Deezer, Qobuz and SoundCloud.</p>
+                <div class="search-options">
+                    <button type="button" id="btn-advanced-toggle" class="btn-quiet" aria-expanded="false" aria-controls="advanced-search-fields"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>Advanced</button>
+                    <button type="button" id="btn-search-filters" class="btn-quiet" aria-haspopup="dialog"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 3H2l8 9.46V19l4 2v-8.54z"/></svg>Filter: <span id="search-filter-summary">All services</span></button>
+                </div>
+                <div id="advanced-search-fields" class="advanced-search-fields hidden">
+                    <div class="field">
+                        <label for="search-track">Track</label>
+                        <input type="text" id="search-track" placeholder="Track title..." autocomplete="off">
+                    </div>
+                    <div class="field">
+                        <label for="search-artist">Artist</label>
+                        <input type="text" id="search-artist" placeholder="Artist name..." autocomplete="off">
+                    </div>
+                    <div class="field">
+                        <label for="search-album">Album</label>
+                        <input type="text" id="search-album" placeholder="Album name..." autocomplete="off">
                     </div>
                 </div>
-                <div id="tab-search-query" class="tab-content active">
-                    <div class="search-bar">
-                        <input type="text" id="search-input" placeholder="Search for songs by title, artist, or ISRC..." autocomplete="off">
-                        <button id="btn-search" class="btn-primary">Search</button>
-                        <button id="btn-advanced-toggle" class="icon-btn" title="Advanced search" aria-expanded="false" aria-controls="advanced-search-fields">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-                        </button>
-                    </div>
-                    <div id="advanced-search-fields" class="advanced-search-fields hidden">
-                        <div class="advanced-field">
-                            <label for="search-track">Track</label>
-                            <input type="text" id="search-track" placeholder="Track title..." autocomplete="off">
-                        </div>
-                        <div class="advanced-field">
-                            <label for="search-artist">Artist</label>
-                            <input type="text" id="search-artist" placeholder="Artist name..." autocomplete="off">
-                        </div>
-                        <div class="advanced-field">
-                            <label for="search-album">Album</label>
-                            <input type="text" id="search-album" placeholder="Album name..." autocomplete="off">
-                        </div>
-                    </div>
-                </div>
-                <div id="tab-search-url" class="tab-content">
-                    <div class="search-bar">
-                        <input type="text" id="url-input" placeholder="Paste any music URL (Tidal, Amazon, Deezer, Qobuz, Apple Music...)" autocomplete="off">
-                        <button id="btn-resolve" class="btn-primary">Resolve</button>
-                    </div>
-                    <p class="hint">Supported: Tidal, Amazon Music, Deezer, Qobuz, Apple Music, YouTube Music, Soundcloud, Spotify &amp; Apple Music playlists</p>
-                </div>
-            </div>
+            </form>
 
             <!-- Search Results -->
             <div id="search-results" class="results hidden">
-                <p id="search-unavailable" class="text-muted hidden" style="font-size:13px;margin-bottom:12px"></p>
-                <div id="results-tracks" class="result-group">
-                    <h2>Tracks</h2>
-                    <div id="tracks-list" class="tracks-grid"></div>
+                <div id="result-tabs" class="tab-bar" role="group" aria-label="Result type">
+                    <button type="button" id="result-tab-tracks" class="tab active" data-result="tracks" aria-pressed="true">Tracks <span id="result-count-tracks" class="section-count">0</span></button>
+                    <button type="button" id="result-tab-albums" class="tab" data-result="albums" aria-pressed="false">Albums <span id="result-count-albums" class="section-count">0</span></button>
+                    <button type="button" id="result-tab-artists" class="tab" data-result="artists" aria-pressed="false">Artists <span id="result-count-artists" class="section-count">0</span></button>
                 </div>
+                <div class="results-status">
+                    <span id="search-progress" class="hint" role="status"></span>
+                    <p id="search-unavailable" class="notice hidden"></p>
+                </div>
+                <div id="tracks-list" class="tracks-grid"></div>
+                <div id="results-sentinel" class="section-sentinel hidden">Loading more...</div>
             </div>
 
-            <!-- URL Resolve Results -->
-            <div id="resolve-results" class="resolve-card hidden">
-                <h3>Platform Availability</h3>
-                <div id="platform-list" class="platform-grid"></div>
-                <div id="resolve-actions" class="resolve-actions"></div>
-            </div>
+            <!-- Link Results -->
+            <div id="resolve-results" class="card hidden"></div>
 
             <!-- Loading / Empty -->
             <div id="loading" class="loading hidden">
                 <div class="spinner"></div>
-                <span>Searching...</span>
+                <span id="loading-text">Searching...</span>
             </div>
-            <div id="empty" class="empty-state">
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.4"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <p>Search or paste any music platform URL</p>
+            <div id="empty">
+                <div id="empty-hint" class="empty-state hidden">
+                    <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.4" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <p class="empty-title">Search for music, or paste a link</p>
+                </div>
+                <section id="recent" class="recent hidden" aria-labelledby="recent-title">
+                    <div class="recent-head">
+                        <h3 id="recent-title">Recent downloads</h3>
+                        <button type="button" id="btn-open-library" class="btn-quiet">Open Library</button>
+                    </div>
+                    <div id="recent-list" class="recent-list"></div>
+                </section>
             </div>
         </div>
 
         <!-- ═══ Files Page ═══ -->
         <div id="page-files" class="page">
-            <h2>File Manager</h2>
+            <h2>Library</h2>
+            <div class="toolbar folder-line">
+                <input type="text" id="files-path" class="path-input" placeholder="Folder path" aria-label="Folder path">
+                <button type="button" id="btn-load-files" class="btn-ghost">Open folder</button>
+            </div>
             <div class="toolbar">
-                <input type="text" id="files-path" class="path-input" placeholder="Directory path...">
-                <button id="btn-load-files" class="btn-primary">Load</button>
+                <input type="search" id="files-search-q" class="path-input" placeholder="Search file name or tags" aria-label="Search file name or tags">
+                <button type="button" id="btn-search-files" class="btn-ghost">Search</button>
+                <button type="button" id="btn-clear-files-search" class="btn-quiet">Clear</button>
             </div>
-            <div class="toolbar files-search-toolbar">
-                <input type="text" id="files-search-q" class="path-input" placeholder="Search by filename or any metadata...">
-                <input type="text" id="files-search-title" class="path-input" placeholder="Title">
-                <input type="text" id="files-search-artist" class="path-input" placeholder="Artist">
-                <input type="text" id="files-search-album" class="path-input" placeholder="Album">
-                <input type="text" id="files-search-year" class="path-input" placeholder="Year">
-                <button id="btn-search-files" class="btn-ghost">Search</button>
-                <button id="btn-clear-files-search" class="btn-ghost">Clear</button>
+            <details class="disclosure">
+                <summary>More filters</summary>
+                <div class="filter-grid">
+                    <div class="field"><label for="files-search-title">Title</label><input type="text" id="files-search-title"></div>
+                    <div class="field"><label for="files-search-artist">Artist</label><input type="text" id="files-search-artist"></div>
+                    <div class="field"><label for="files-search-album">Album</label><input type="text" id="files-search-album"></div>
+                    <div class="field"><label for="files-search-year">Year</label><input type="text" id="files-search-year" inputmode="numeric"></div>
+                </div>
+            </details>
+            <div id="files-list" class="files-list" tabindex="-1" aria-label="Files">
+                <div class="empty-state"><p class="empty-title">No folder open</p><p class="hint">Enter a folder path and select Open folder.</p></div>
             </div>
-            <div id="files-list" class="files-list">
-                <p class="text-muted">Enter a directory path and click Load.</p>
+            <div id="files-actions" class="action-bar sticky-actions hidden">
+                <span id="files-selected" class="selected-count" aria-live="polite"></span>
+                <button type="button" id="btn-rename-files" class="btn-ghost">Rename</button>
+                <button type="button" id="btn-analyze-files" class="btn-ghost">Analyze</button>
+                <button type="button" id="btn-convert-files" class="btn-ghost">Convert</button>
+                <button type="button" id="btn-delete-files" class="btn-danger">Delete</button>
             </div>
-            <div id="file-detail" class="file-detail hidden"></div>
-            <div class="toolbar" style="margin-top:12px">
-                <input type="text" id="rename-format" class="path-input" value="{track} {title} - {artist}" placeholder="Rename format...">
-                <button id="btn-preview-rename" class="btn-ghost">Preview Rename</button>
-                <button id="btn-rename" class="btn-primary" disabled>Rename</button>
-                <button id="btn-delete-files" class="btn-ghost" style="background:var(--danger);color:#000;border-color:var(--danger)" disabled>Delete Selected</button>
+
+            <div id="file-modal" class="modal hidden">
+                <div class="modal-overlay"></div>
+                <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="file-title">
+                    <div class="modal-header">
+                        <h2 id="file-title">File details</h2>
+                        <button type="button" id="btn-close-file" class="icon-btn" aria-label="Close" title="Close" data-close><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                    </div>
+                    <div class="modal-body" id="file-detail"></div>
+                </div>
             </div>
-            <div id="rename-preview" class="rename-preview hidden"></div>
+
+            <div id="rename-modal" class="modal hidden">
+                <div class="modal-overlay"></div>
+                <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="rename-title">
+                    <div class="modal-header">
+                        <h2 id="rename-title">Rename files</h2>
+                        <button type="button" id="btn-close-rename" class="icon-btn" aria-label="Close" title="Close" data-close><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                    </div>
+                    <div class="modal-body form">
+                        <div class="field">
+                            <label for="rename-format">Name pattern</label>
+                            <input type="text" id="rename-format" value="{track} {title} - {artist}" aria-describedby="rename-help" data-autofocus>
+                            <p class="hint" id="rename-help">Each placeholder takes its value from the tags: {track} track number, {title}, {artist}, {album}, {album_artist}, {year}, {date} full date, {disc} disc number. Rename also updates the tags to match.</p>
+                        </div>
+                        <div id="rename-preview" class="rename-preview" aria-live="polite"></div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" id="btn-preview-rename" class="btn-ghost">Preview</button>
+                        <button type="button" id="btn-rename" class="btn-primary" disabled>Rename</button>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <!-- ═══ Analysis Page ═══ -->
         <div id="page-analysis" class="page">
-            <h2>Audio Analysis</h2>
-            <div class="toolbar">
-                <input type="text" id="analysis-path" class="path-input" placeholder="Directory path...">
-                <button id="btn-load-analysis" class="btn-primary">Load Files</button>
+            <h2>Analysis</h2>
+            <div class="toolbar folder-line">
+                <input type="text" id="analysis-path" class="path-input" placeholder="Folder path" aria-label="Folder path">
+                <button type="button" id="btn-load-analysis" class="btn-ghost">Open folder</button>
             </div>
             <div id="analysis-files" class="files-list"></div>
-            <div class="toolbar" style="margin-top:12px">
-                <button id="btn-analyze-selected" class="btn-primary" disabled>Analyze Selected</button>
+            <div class="action-bar sticky-actions">
+                <span id="analysis-selected" class="selected-count" aria-live="polite">0 selected</span>
+                <button type="button" id="btn-analyze-selected" class="btn-primary" disabled>Analyze</button>
             </div>
-            <div id="analysis-results" class="analysis-results"></div>
+            <div id="analysis-results" class="analysis-results" aria-live="polite"></div>
         </div>
 
         <!-- ═══ Resample Page ═══ -->
         <div id="page-resample" class="page">
-            <h2>Audio Resampler</h2>
-            <div class="toolbar">
-                <input type="text" id="resample-dir" class="path-input" placeholder="Directory with audio files...">
-                <button id="btn-load-resample" class="btn-primary">Load Files</button>
+            <h2>Convert</h2>
+            <div class="toolbar folder-line">
+                <input type="text" id="resample-dir" class="path-input" placeholder="Folder path" aria-label="Folder path">
+                <button type="button" id="btn-load-resample" class="btn-ghost">Open folder</button>
             </div>
             <div id="resample-files" class="files-list"></div>
-            <div class="resample-options" style="margin-top:12px">
-                <div class="settings-group" style="display:inline-block;margin-right:16px">
-                    <label>Sample Rate</label>
-                    <select id="resample-rate" class="settings-input" style="width:auto">
+            <div class="section field-row">
+                <div class="field">
+                    <label for="resample-rate">Sample rate</label>
+                    <select id="resample-rate">
                         <option value="">Keep</option>
                         <option value="44100">44.1 kHz</option>
                         <option value="48000">48 kHz</option>
@@ -176,42 +195,46 @@
                         <option value="192000">192 kHz</option>
                     </select>
                 </div>
-                <div class="settings-group" style="display:inline-block;margin-right:16px">
-                    <label>Bit Depth</label>
-                    <select id="resample-bits" class="settings-input" style="width:auto">
+                <div class="field">
+                    <label for="resample-bits">Bit depth</label>
+                    <select id="resample-bits">
                         <option value="">Keep</option>
                         <option value="16">16-bit</option>
                         <option value="24">24-bit</option>
                     </select>
                 </div>
-                <div class="settings-group" style="display:inline-block;margin-right:16px">
-                    <label class="checkbox-label" title="Delete original files after successful resample">
-                        <input type="checkbox" id="resample-delete-original">
-                        Delete originals
-                    </label>
+                <div class="field">
+                    <label class="checkbox-label"><input type="checkbox" id="resample-delete-original">Delete originals</label>
                 </div>
-                <button id="btn-resample" class="btn-primary" disabled>Resample</button>
             </div>
-            <div class="resample-scheduler" style="margin-top:14px">
-                <h3 style="margin-bottom:8px">Schedule Remux</h3>
-                <div class="toolbar">
-                    <input type="text" id="resample-schedule-name" class="path-input" placeholder="Job name (optional)">
-                    <input type="datetime-local" id="resample-schedule-at" class="settings-input" style="max-width:260px">
-                    <button id="btn-schedule-resample" class="btn-ghost" disabled>Schedule</button>
+            <p class="hint">The new FLAC files go into a folder next to the originals. Choose a sample rate or a bit depth.</p>
+            <div class="action-bar sticky-actions">
+                <span id="resample-selected" class="selected-count" aria-live="polite">0 selected</span>
+                <button type="button" id="btn-resample" class="btn-primary" disabled>Convert</button>
+            </div>
+            <div id="resample-result" class="resample-result hidden" aria-live="polite"></div>
+            <details class="section disclosure">
+                <summary>Schedule a conversion</summary>
+                <p class="hint">Converts the selected files with the format above at the start time. Originals are kept.</p>
+                <div class="field-row schedule-form">
+                    <div class="field"><label for="resample-schedule-name">Name (optional)</label><input type="text" id="resample-schedule-name"></div>
+                    <div class="field"><label for="resample-schedule-at">Start at</label><input type="datetime-local" id="resample-schedule-at"></div>
+                    <button type="button" id="btn-schedule-resample" class="btn-ghost" disabled>Schedule</button>
                 </div>
                 <div id="resample-schedules" class="schedule-list">
-                    <p class="text-muted">No scheduled remux jobs.</p>
+                    <p class="hint">No scheduled conversions.</p>
                 </div>
-            </div>
-            <div id="resample-result" class="resample-result hidden"></div>
+            </details>
         </div>
 
         <!-- ═══ History Page ═══ -->
         <div id="page-history" class="page">
-            <h2>Download History</h2>
-            <button id="btn-clear-history" class="btn-ghost" style="margin-bottom:12px">Clear History</button>
+            <div class="page-head">
+                <h2>History</h2>
+                <button type="button" id="btn-clear-history" class="btn-quiet" disabled>Clear history</button>
+            </div>
             <div id="history-list" class="tracks-grid">
-                <p class="text-muted">No downloads yet.</p>
+                <div class="empty-state"><p class="empty-title">No history yet</p><p class="hint">Downloads and file changes show here.</p></div>
             </div>
         </div>
     </main>
@@ -220,22 +243,22 @@
 <!-- Search Filters Modal -->
 <div id="search-filter-modal" class="modal hidden">
     <div class="modal-overlay"></div>
-    <div class="modal-content">
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="search-filter-title">
         <div class="modal-header">
-            <h2>Search Filters</h2>
-            <button id="btn-close-search-filters" class="icon-btn">&times;</button>
+            <h2 id="search-filter-title">Search filters</h2>
+            <button type="button" id="btn-close-search-filters" class="icon-btn" aria-label="Close" title="Close" data-close><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
-        <div class="modal-body">
-            <div class="settings-group">
-                <label>Sections</label>
+        <div class="modal-body form">
+            <div class="field">
+                <span class="section-title">Sections</span>
                 <div class="search-filter-grid" id="search-filter-sections">
                     <label class="search-filter-pill"><input type="checkbox" class="search-filter-toggle" data-filter-type="section" data-key="tracks" checked>Tracks</label>
                     <label class="search-filter-pill"><input type="checkbox" class="search-filter-toggle" data-filter-type="section" data-key="artists" checked>Artists</label>
                     <label class="search-filter-pill"><input type="checkbox" class="search-filter-toggle" data-filter-type="section" data-key="albums" checked>Albums</label>
                 </div>
             </div>
-            <div class="settings-group">
-                <label>Services</label>
+            <div class="field">
+                <span class="section-title">Services</span>
                 <div class="search-filter-grid" id="search-filter-services">
                     <label class="search-filter-pill"><input type="checkbox" class="search-filter-toggle" data-filter-type="service" data-key="qobuz" checked>Qobuz</label>
                     <label class="search-filter-pill"><input type="checkbox" class="search-filter-toggle" data-filter-type="service" data-key="itunes" checked>Apple Music</label>
@@ -249,49 +272,47 @@
             </div>
         </div>
         <div class="modal-footer">
-            <button id="btn-reset-search-filters" class="btn-ghost">Reset</button>
+            <button id="btn-reset-search-filters" class="btn-quiet">Reset</button>
             <button id="btn-apply-search-filters" class="btn-primary">Apply</button>
         </div>
     </div>
 </div>
 
 <!-- Queue Modal -->
-<div id="queue-modal" class="modal hidden">
+<div id="queue-modal" class="modal panel hidden">
     <div class="modal-overlay"></div>
-    <div class="modal-content">
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="queue-title">
         <div class="modal-header">
-            <h2>Download Queue</h2>
-            <button id="btn-close-queue" class="icon-btn">&times;</button>
+            <h2 id="queue-title">Queue</h2>
+            <button type="button" id="btn-close-queue" class="icon-btn" aria-label="Close" title="Close" data-close><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
         <div class="modal-body">
-            <div id="provider-health" class="provider-health hidden">
-                <div class="provider-health-title">Provider health</div>
-                <div id="provider-health-list" class="provider-health-list"></div>
-            </div>
+            <p id="queue-summary" class="queue-summary" aria-live="polite"></p>
+            <p id="provider-health" class="notice hidden"><span id="provider-health-list"></span></p>
             <div id="queue-list" class="queue-list">
                 <p class="empty-queue">No downloads yet</p>
             </div>
         </div>
         <div class="modal-footer">
-            <button id="btn-stop-all-queue" class="btn-danger">Stop All</button>
-            <button id="btn-clear-queue" class="btn-ghost">Clear Completed</button>
+            <button type="button" id="btn-stop-all-queue" class="btn-ghost" disabled>Stop all</button>
+            <button type="button" id="btn-clear-queue" class="btn-ghost" disabled>Clear finished</button>
         </div>
     </div>
 </div>
 
 <!-- Detail Modal (Album / Artist expand) -->
 <div id="detail-modal" class="modal hidden">
-    <div class="modal-overlay" onclick="window.sfCloseDetailModal()"></div>
-    <div class="modal-content detail-modal-content">
+    <div class="modal-overlay"></div>
+    <div class="modal-content detail-modal-content" role="dialog" aria-modal="true" aria-labelledby="detail-modal-title">
         <div class="modal-header detail-modal-header">
             <div class="detail-modal-title-block">
                 <img id="detail-modal-cover" class="detail-modal-cover" src="" alt="" />
                 <div>
                     <h2 id="detail-modal-title"></h2>
-                    <p id="detail-modal-subtitle" class="text-muted" style="margin:2px 0 0;font-size:13px"></p>
+                    <p id="detail-modal-subtitle"></p>
                 </div>
             </div>
-            <button class="icon-btn" onclick="window.sfCloseDetailModal()">&times;</button>
+            <button type="button" class="icon-btn" aria-label="Close" title="Close" data-close onclick="window.sfCloseDetailModal()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
         <div class="modal-body" id="detail-modal-body">
             <p class="text-muted">Loading...</p>
@@ -299,36 +320,96 @@
     </div>
 </div>
 
-<!-- Section Modal (Tracks / Artists / Albums list) -->
-<div id="section-modal" class="modal hidden">
-    <div class="modal-overlay" onclick="window.sfCloseSectionModal()"></div>
-    <div class="modal-content section-modal-content">
+<!-- Settings Modal -->
+<div id="settings-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <div class="modal-header">
-            <h2 id="section-modal-title">Tracks</h2>
-            <span id="section-modal-count" class="section-count"></span>
-            <button class="icon-btn" onclick="window.sfCloseSectionModal()">&times;</button>
+            <h2 id="settings-title">Settings</h2>
+            <button type="button" id="btn-close-settings" class="icon-btn" aria-label="Close" title="Close" data-close><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
-        <div class="modal-body section-modal-body" id="section-modal-body">
+        <div class="modal-body form">
+            <section class="settings-group">
+                <h3 class="section-title">Downloads</h3>
+                <div class="field">
+                    <label for="setting-dir">Download folder</label>
+                    <input type="text" id="setting-dir" placeholder="~/Music/SongsFetch" aria-describedby="setting-dir-help">
+                    <p class="hint" id="setting-dir-help">New downloads go here. The Library opens this folder.</p>
+                </div>
+                <div class="field">
+                    <label for="setting-source">Preferred source</label>
+                    <select id="setting-source" aria-describedby="setting-source-help">
+                        <option value="tidal">Tidal</option>
+                        <option value="spotify">Spotify</option>
+                        <option value="qobuz">Qobuz</option>
+                        <option value="amazon">Amazon Music</option>
+                        <option value="youtube">YouTube Music</option>
+                        <option value="deezer">Deezer</option>
+                        <option value="soundcloud">SoundCloud</option>
+                    </select>
+                    <p class="hint" id="setting-source-help">Tried first. The other sources follow if it fails.</p>
+                </div>
+            </section>
+            <section class="settings-group">
+                <h3 class="section-title">Audio</h3>
+                <div class="field">
+                    <label for="setting-quality">Quality</label>
+                    <select id="setting-quality" aria-describedby="setting-quality-help">
+                        <option value="LOSSLESS">Lossless (FLAC 16-bit)</option>
+                        <option value="HI_RES">Hi-Res (FLAC 24-bit)</option>
+                    </select>
+                    <p class="hint" id="setting-quality-help">YouTube and SoundCloud keep their original format.</p>
+                </div>
+                <div class="field">
+                    <label class="checkbox-label"><input type="checkbox" id="setting-resample" checked aria-describedby="setting-resample-help">Convert lossless files</label>
+                    <p class="hint" id="setting-resample-help">After a download, FLAC files are converted to 192 kHz / 24-bit. They get larger.</p>
+                </div>
+            </section>
+            <section class="settings-group">
+                <h3 class="section-title">Tags</h3>
+                <div class="field">
+                    <label class="checkbox-label"><input type="checkbox" id="setting-lyrics" checked aria-describedby="setting-lyrics-help">Embed lyrics</label>
+                    <p class="hint" id="setting-lyrics-help">Saves the lyrics inside the file when they are found.</p>
+                </div>
+            </section>
+            <section class="settings-group">
+                <h3 class="section-title">Maintenance</h3>
+                <div class="field">
+                    <div class="maintenance-row">
+                        <button type="button" id="btn-sync-proxies" class="btn-ghost" aria-describedby="sync-proxies-help">Refresh source list</button>
+                        <p class="hint" id="sources-result" role="status"></p>
+                    </div>
+                    <p class="hint" id="sync-proxies-help">Gets the latest server addresses of the download sources.</p>
+                </div>
+                <div class="field">
+                    <div class="maintenance-row">
+                        <button type="button" id="btn-check-update" class="btn-ghost" aria-describedby="check-update-help">Check for updates</button>
+                        <p class="hint" id="update-result" role="status"></p>
+                    </div>
+                    <p class="hint" id="check-update-help">Looks for a newer version of SongsFetch. It installs nothing.</p>
+                </div>
+            </section>
+        </div>
+        <div class="modal-footer">
+            <button type="button" id="btn-save-settings" class="btn-primary" disabled>Save</button>
         </div>
     </div>
 </div>
 
-<!-- Settings Modal -->
-<div id="settings-modal" class="modal hidden">
+<!-- Download options, opened by sfWithOptions() -->
+<div id="options-modal" class="modal hidden">
     <div class="modal-overlay"></div>
-    <div class="modal-content">
+    <div class="modal-content" role="dialog" aria-modal="true" aria-labelledby="options-title" aria-describedby="options-subject">
         <div class="modal-header">
-            <h2>Settings</h2>
-            <button id="btn-close-settings" class="icon-btn">&times;</button>
+            <h2 id="options-title">Download options</h2>
+            <button type="button" id="btn-close-options" class="icon-btn" aria-label="Close" title="Close" data-close><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
-        <div class="modal-body">
-            <div class="settings-group">
-                <label>Download Directory</label>
-                <input type="text" id="setting-dir" class="settings-input" placeholder="~/Music/SongsFetch">
-            </div>
-            <div class="settings-group">
-                <label>Preferred Source</label>
-                <select id="setting-source" class="settings-input">
+        <div class="modal-body form">
+            <p id="options-subject"></p>
+            <div class="field">
+                <label for="option-source">Source</label>
+                <select id="option-source" data-autofocus aria-describedby="option-source-hint">
+                    <option value="">Automatic</option>
                     <option value="tidal">Tidal</option>
                     <option value="spotify">Spotify</option>
                     <option value="qobuz">Qobuz</option>
@@ -337,30 +418,50 @@
                     <option value="deezer">Deezer</option>
                     <option value="soundcloud">SoundCloud</option>
                 </select>
+                <p class="hint" id="option-source-hint">Automatic tries the next source when one fails. A selected source is the only one tried.</p>
             </div>
-            <div class="settings-group">
-                <label>Quality</label>
-                <select id="setting-quality" class="settings-input">
+            <div class="field">
+                <label for="option-quality">Quality</label>
+                <select id="option-quality" aria-describedby="option-quality-hint">
                     <option value="LOSSLESS">Lossless (FLAC 16-bit)</option>
                     <option value="HI_RES">Hi-Res (FLAC 24-bit)</option>
                 </select>
+                <p class="hint" id="option-quality-hint">Only lossless sources use this. Other sources give their own quality.</p>
             </div>
-            <div class="settings-group">
-                <label class="checkbox-label">
-                    <input type="checkbox" id="setting-lyrics" checked>
-                    Embed lyrics
-                </label>
+            <div class="field">
+                <label for="option-format">Format</label>
+                <select id="option-format" aria-describedby="option-format-hint">
+                    <option value="original">Original</option>
+                    <option value="mp3">MP3, 320 kbit/s</option>
+                </select>
+                <p class="hint" id="option-format-hint">Original keeps the file of the source. MP3 plays everywhere.</p>
+                <label class="checkbox-label"><input type="checkbox" id="option-resample">Convert FLAC files to 192 kHz / 24-bit</label>
             </div>
-            <div class="settings-group">
-                <label class="checkbox-label">
-                    <input type="checkbox" id="setting-resample" checked>
-                    Auto-resample lossless files to 192kHz/24-bit
-                </label>
+            <div class="field" role="group" aria-labelledby="option-tags-label">
+                <span id="option-tags-label" class="options-label">Tags</span>
+                <label class="checkbox-label"><input type="checkbox" id="option-lyrics">Lyrics</label>
+                <label class="checkbox-label"><input type="checkbox" id="option-cover">Cover art</label>
+                <label class="checkbox-label"><input type="checkbox" id="option-details">Details (genre, label and year from MusicBrainz)</label>
             </div>
+            <p id="options-summary" role="status"></p>
         </div>
         <div class="modal-footer">
-            <button id="btn-sync-proxies" class="btn-ghost">Sync Proxies Now</button>
-            <button id="btn-save-settings" class="btn-primary">Save</button>
+            <button type="button" id="options-reset" class="btn-quiet start">Reset to settings</button>
+            <button type="button" id="options-cancel" class="btn-ghost">Cancel</button>
+            <button type="button" id="options-download" class="btn-primary">Download</button>
+        </div>
+    </div>
+</div>
+
+<!-- Confirm dialog, filled by confirmAction() -->
+<div id="confirm-modal" class="modal hidden">
+    <div class="modal-overlay"></div>
+    <div class="modal-content small" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+        <div class="modal-header"><h2 id="confirm-title"></h2></div>
+        <div class="modal-body"><p id="confirm-text"></p></div>
+        <div class="modal-footer">
+            <button type="button" id="confirm-cancel" class="btn-ghost" data-close data-autofocus>Cancel</button>
+            <button type="button" id="confirm-ok" class="btn-danger"></button>
         </div>
     </div>
 </div>
@@ -369,8 +470,8 @@
 <audio id="preview-player" preload="none"></audio>
 
 <!-- Toast -->
-<div id="toast-container" class="toast-container"></div>
+<div id="toast-container" class="toast-container" role="status"></div>
 
-<script src="/static/js/app.js?v=20261228d"></script>
+<script src="/static/js/app.js?v=20261229b"></script>
 </body>
 </html>

@@ -266,11 +266,19 @@ class AlbumTests(ApiTestCase):
             self.assertIn("no track data", response.get_json()["error"])
         self.manager.add_track.assert_not_called()
 
+    def test_link_errors_use_plain_words(self):
+        def error(path, url):
+            return self.send("GET", path, query_string={"url": url}).get_json()["error"]
+
+        self.assertEqual(error("/api/resolve", "https://example.com/x"), "This link is not from a supported service.")
+        self.assertEqual(error("/api/resolve/playlist", "https://tidal.com/playlist/777"), "Could not open this Tidal playlist.")
+        self.assertEqual(error("/api/resolve/playlist", "https://example.com/x"), "Could not open this playlist.")
+
     def test_tidal_track_and_playlist_urls_are_unchanged(self):
         for url in ("https://tidal.com/track/777", "https://tidal.com/playlist/777"):
             response = self.send("GET", "/api/resolve/album", query_string={"url": url})
             self.assertEqual(response.status_code, 404, url)
-            self.assertEqual(response.get_json(), {"error": "Could not expand album for tidal"})
+            self.assertEqual(response.get_json(), {"error": "Could not open this Tidal album."})
 
 
 class SearchRouteTests(ApiTestCase):

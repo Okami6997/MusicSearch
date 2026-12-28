@@ -32,7 +32,7 @@ import requests as http_requests
 
 from backend.songlink import SongLinkClient, is_music_url, parse_music_url
 from backend.lyrics import LyricsClient
-from backend.downloader import DownloadManager
+from backend.downloader import DownloadManager, check_options
 from backend.musicbrainz import MusicBrainzClient
 from backend.youtube import YouTubeDownloader
 from backend.proxy_config import disable_unreachable_local_proxies
@@ -287,6 +287,12 @@ def index():
     return render_template("index.html")
 
 
+def _cannot_open(platform: str, kind: str) -> str:
+    name = {"tidal": "Tidal", "spotify": "Spotify", "amazon": "Amazon Music", "qobuz": "Qobuz", "deezer": "Deezer",
+            "youtube": "YouTube Music", "apple_music": "Apple Music", "soundcloud": "SoundCloud"}.get(platform)
+    return " ".join(filter(None, ["Could not open this", name, f"{kind}."]))
+
+
 @app.route("/api/resolve", methods=["GET"])
 def resolve_url():
     """Resolve any music platform URL to cross-platform links."""
@@ -294,7 +300,7 @@ def resolve_url():
     if not url:
         return jsonify({"error": "URL required"}), 400
     if not is_music_url(url):
-        return jsonify({"error": "Not a recognized music URL"}), 400
+        return jsonify({"error": "This link is not from a supported service."}), 400
     try:
         parsed = parse_music_url(url)
         links = songlink_client.check_availability(url)
@@ -370,7 +376,7 @@ def resolve_album():
             tracks = AmazonDownloader().expand_album(url)
 
         if not tracks:
-            return jsonify({"error": f"Could not expand album for {platform}"}), 404
+            return jsonify({"error": _cannot_open(platform, "album")}), 404
         return jsonify({"tracks": tracks, "count": len(tracks), "platform": platform})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -398,13 +404,13 @@ def resolve_playlist():
             tracks = AppleMusicDownloader().expand_playlist(url)
         elif platform == "amazon":
             # Amazon playlists are not publicly expandable without auth
-            return jsonify({"error": "Amazon playlist expansion is not supported yet"}), 400
+            return jsonify({"error": "Amazon Music playlists cannot be opened yet."}), 400
         elif platform == "soundcloud":
             from backend.soundcloud import SoundCloudClient
             tracks = SoundCloudClient().resolve_set(url)
 
         if not tracks:
-            return jsonify({"error": f"Could not expand playlist for {platform}"}), 404
+            return jsonify({"error": _cannot_open(platform, "playlist")}), 404
         return jsonify({"tracks": tracks, "count": len(tracks), "platform": platform})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1110,6 +1116,10 @@ def musicbrainz_lookup():
 @app.route("/api/download", methods=["POST"])
 def download():
     body = request.get_json(silent=True) or {}
+    try:
+        options = check_options(body.get("options"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     url = body.get("url", "").strip()
     isrc = body.get("isrc", "").strip()
     title = body.get("title", "").strip()
@@ -1129,6 +1139,7 @@ def download():
         disc_number=int(body.get("disc_number", 0)),
         total_discs=int(body.get("total_discs", 0)),
         year=str(body.get("year", ""))[:4],
+        options=options,
     )
     return jsonify({"task_id": task_id})
 
@@ -1136,6 +1147,10 @@ def download():
 @app.route("/api/download/batch", methods=["POST"])
 def download_batch():
     body = request.get_json(silent=True) or {}
+    try:
+        options = check_options(body.get("options"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     tracks = body.get("tracks", [])
     if not tracks:
         return jsonify({"error": "tracks list required"}), 400
@@ -1157,6 +1172,7 @@ def download_batch():
             year=str(t.get("year", ""))[:4],
             batch_id=batch_id,
             batch_seq=idx,
+            options=options,
         )
         ids.append(task_id)
     return jsonify({"task_ids": ids})
@@ -1165,6 +1181,10 @@ def download_batch():
 @app.route("/api/download/album", methods=["POST"])
 def download_album():
     body = request.get_json(silent=True) or {}
+    try:
+        options = check_options(body.get("options"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     album_id = str(body.get("album_id", "")).strip()
     source = str(body.get("source", "qobuz")).strip().lower()
     app.logger.warning("[DEBUG] /api/download/album called with album_id=%s source=%s", album_id, source)
@@ -1212,6 +1232,7 @@ def download_album():
                     year=album_year,
                     batch_id=batch_id,
                     batch_seq=idx,
+                    options=options,
                 )
                 task_ids.append(task_id)
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
@@ -1253,6 +1274,7 @@ def download_album():
                     year=album_year,
                     batch_id=batch_id,
                     batch_seq=idx,
+                    options=options,
                 )
                 task_ids.append(task_id)
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
@@ -1283,6 +1305,7 @@ def download_album():
                     year=str(t.get("year", ""))[:4],
                     batch_id=batch_id,
                     batch_seq=idx,
+                    options=options,
                 )
                 task_ids.append(task_id)
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
@@ -1317,6 +1340,7 @@ def download_album():
                     year=str(t.get("year", ""))[:4],
                     batch_id=batch_id,
                     batch_seq=idx,
+                    options=options,
                 )
                 task_ids.append(task_id)
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
@@ -1346,6 +1370,7 @@ def download_album():
                     year=str(t.get("year", ""))[:4],
                     batch_id=batch_id,
                     batch_seq=idx,
+                    options=options,
                 )
                 task_ids.append(task_id)
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
@@ -1376,6 +1401,7 @@ def download_album():
                     year=t["year"],
                     batch_id=batch_id,
                     batch_seq=idx,
+                    options=options,
                 )
                 task_ids.append(task_id)
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
@@ -1389,6 +1415,10 @@ def download_album():
 def download_playlist():
     """Download all tracks from a playlist URL."""
     body = request.get_json(silent=True) or {}
+    try:
+        options = check_options(body.get("options"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     playlist_url = str(body.get("url", "")).strip()
     source = str(body.get("source", "apple_music")).strip().lower()
     app.logger.warning("[DEBUG] /api/download/playlist called with url=%s source=%s", playlist_url, source)
@@ -1423,6 +1453,7 @@ def download_playlist():
                     year=str(t.get("year", ""))[:4],
                     batch_id=playlist_batch_id,
                     batch_seq=idx,
+                    options=options,
                 )
                 task_ids.append(task_id)
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
@@ -1453,6 +1484,7 @@ def download_playlist():
                     year=str(t.get("year", ""))[:4],
                     batch_id=playlist_batch_id,
                     batch_seq=idx,
+                    options=options,
                 )
                 task_ids.append(task_id)
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
@@ -1482,6 +1514,7 @@ def download_playlist():
                     year=str(t.get("year", ""))[:4],
                     batch_id=playlist_batch_id,
                     batch_seq=idx,
+                    options=options,
                 )
                 task_ids.append(task_id)
             return jsonify({"task_ids": task_ids, "count": len(task_ids)})
@@ -1621,7 +1654,7 @@ def resample_schedule_create():
     sample_rate = str(body.get("sample_rate", "")).strip()
     bit_depth = str(body.get("bit_depth", "")).strip()
     run_at_raw = str(body.get("run_at", "")).strip()
-    name = str(body.get("name", "Scheduled Remux")).strip() or "Scheduled Remux"
+    name = str(body.get("name", "Scheduled conversion")).strip() or "Scheduled conversion"
 
     if not files:
         return jsonify({"error": "files required"}), 400
@@ -1691,6 +1724,11 @@ def files_audio():
         offset = request.args.get("offset", 0, type=int)
         limit = request.args.get("limit", 50, type=int)
         page = data[offset: offset + limit]
+        for f in page:
+            try:
+                f["metadata"] = filemanager.read_audio_metadata(f["path"])
+            except Exception:
+                pass  # a broken file shows its name only
         return jsonify({
             "files": page,
             "total": total,

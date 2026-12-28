@@ -5,16 +5,10 @@
 
     // ── State ───────────────────────────────────────────────
     let queueData = [];
-    let loadedAudioFiles = [];
-    let resampleFiles = [];
     let scheduledResampleJobs = [];
     const socket = io();
 
     // ── Pagination / lazy-load state ────────────────────────
-    let searchPagination = { q: '', offset: 0, loading: false, hasMore: false };
-    let filesState = { path: '', offset: 0, loading: false, hasMore: false };
-    let analysisState = { path: '', offset: 0, loading: false, hasMore: false };
-    let resampleState = { path: '', offset: 0, loading: false, hasMore: false };
     const _sectionObservers = new Map();
 
     // ── DOM refs ────────────────────────────────────────────
@@ -22,8 +16,6 @@
     const $$ = (s) => document.querySelectorAll(s);
 
     const searchInput = $("#search-input");
-    const searchFilters = $("#search-filters");
-    const urlInput = $("#url-input");
     const loading = $("#loading");
     const empty = $("#empty");
     const queueModal = $("#queue-modal");
@@ -31,39 +23,100 @@
     const searchFilterModal = $("#search-filter-modal");
     const queueBadge = $("#queue-badge");
 
+    // ── Dialogs ─────────────────────────────────────────────
+    // A .modal closes through its [data-close] button, so Escape and the overlay keep its side effects.
+    const _dialogs = [];   // open ones, the last is on top
+    const FOCUSABLE = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
+    const _controls = (modal) => [...modal.querySelectorAll(FOCUSABLE)].filter((el) => el.getClientRects().length);
+
+    function openDialog(modal) {
+        if (!_dialogs.some((d) => d.modal === modal)) _dialogs.push({ modal, opener: document.activeElement });
+        modal.style.zIndex = 1000 + _dialogs.length;
+        modal.classList.remove("hidden");
+        document.body.style.overflow = "hidden";
+        (modal.querySelector("[data-autofocus]") || _controls(modal)[0])?.focus();
+    }
+
+    function closeDialog(modal) {
+        modal.classList.add("hidden");
+        const i = _dialogs.findIndex((d) => d.modal === modal);
+        if (i < 0) return;
+        const [{ opener }] = _dialogs.splice(i, 1);
+        if (!_dialogs.length) document.body.style.overflow = "";
+        if (opener?.isConnected) opener.focus();
+    }
+
+    const _dismiss = (modal) => modal.querySelector("[data-close]").click();
+
+    document.addEventListener("click", (e) => {
+        if (e.target.classList.contains("modal-overlay")) _dismiss(e.target.parentElement);
+    });
+
+    document.addEventListener("keydown", (e) => {
+        const top = _dialogs[_dialogs.length - 1]?.modal;
+        if (!top) return;
+        if (e.key === "Escape") {
+            e.preventDefault();
+            _dismiss(top);
+        } else if (e.key === "Tab") {
+            const all = _controls(top);
+            const edge = e.shiftKey ? all[0] : all[all.length - 1];
+            if (document.activeElement !== edge && top.contains(document.activeElement)) return;
+            e.preventDefault();
+            (e.shiftKey ? all[all.length - 1] : all[0])?.focus();
+        } else if (e.key === "Enter" && !e.isComposing && e.target.matches("input") && top.contains(e.target)) {
+            const main = top.querySelector(".modal-footer .btn-primary:not(:disabled)");
+            if (!main) return;
+            e.preventDefault();
+            main.click();
+        }
+    });
+
+    /** Ask before a destructive step. Resolves to true only on the action button. */
+    function confirmAction({ title, text, action, danger = true }) {
+        const modal = $("#confirm-modal");
+        const ok = $("#confirm-ok");
+        $("#confirm-title").textContent = title;
+        $("#confirm-text").textContent = text;
+        ok.textContent = action;
+        ok.className = danger ? "btn-danger" : "btn-primary";
+        return new Promise((resolve) => {
+            const done = (answer) => { closeDialog(modal); resolve(answer); };
+            ok.onclick = () => done(true);
+            $("#confirm-cancel").onclick = () => done(false);
+            openDialog(modal);
+        });
+    }
+
     // ── Page Navigation ─────────────────────────────────────
     $$(".nav-tab").forEach((tab) => {
         tab.addEventListener("click", () => {
-            $$(".nav-tab").forEach((t) => t.classList.remove("active"));
+            $$(".nav-tab").forEach((t) => { t.classList.remove("active"); t.removeAttribute("aria-current"); });
             $$(".page").forEach((p) => p.classList.remove("active"));
             tab.classList.add("active");
+            tab.setAttribute("aria-current", "page");
             $(`#page-${tab.dataset.page}`).classList.add("active");
             if (tab.dataset.page === "history") loadHistory();
             if (tab.dataset.page === "resample") refreshResampleSchedules();
         });
     });
 
-    // ── Observe page visibility for history ──────────────────
-    const historyPage = $("#page-history");
-    const historyObserver = new MutationObserver(() => {
-        if (historyPage.classList.contains("active")) loadHistory();
-    });
-    historyObserver.observe(historyPage, { attributes: true, attributeFilter: ["class"] });
-
-    // ── Search Sub-tabs ─────────────────────────────────────
-    $$("#page-search .tab").forEach((tab) => {
-        tab.addEventListener("click", () => {
-            $$("#page-search .tab").forEach((t) => t.classList.remove("active"));
-            $$("#page-search .tab-content").forEach((c) => c.classList.remove("active"));
-            tab.classList.add("active");
-            $(`#tab-${tab.dataset.tab}`).classList.add("active");
-        });
-    });
-
-    // ── Qobuz Search ────────────────────────────────────────
-    $("#btn-search").addEventListener("click", doSearch);
-    searchInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") doSearch();
+    // ── Search and link field ───────────────────────────────
+    // The link in the text, or "". Share text has words around it. Hosts as in backend/songlink.py.
+    function _linkIn(text) {
+        const found = String(text).match(/(?:https?:\/\/|(?<![\w.@/-]))(?:[\w-]+\.)*(?:open\.spotify\.com|tidal\.com|music\.amazon(?:\.[a-z]+)+|deezer\.com|(?:music|itunes)\.apple\.com|youtube\.com|youtu\.be|soundcloud\.com|qobuz\.com|pandora\.com|monochrome\.tf|slsknet\.org|slskd\.net)\/\S*|spotify:(?:track|album|playlist):\S+/i)
+            || String(text).match(/https?:\/\/\S+/i);
+        if (!found) return "";
+        const link = found[0].replace(/[.,;:!?)\]}>"']+$/, "");
+        return /^(https?|spotify):/i.test(link) ? link : `https://${link}`;
+    }
+    const _isLink = (value) => !!_linkIn(value);
+    const _syncSearchButton = () => { $("#btn-search").textContent = _isLink(searchInput.value) ? "Open link" : "Search"; };
+    searchInput.addEventListener("input", _syncSearchButton);
+    $("#search-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (_isLink(searchInput.value)) doResolve();
+        else doSearch();
     });
 
     // ── Advanced Search Toggle ──────────────────────────────
@@ -82,7 +135,7 @@
             if (_advancedMode) {
                 // Seed advanced fields from the main input
                 const mainVal = searchInput.value.trim();
-                if (mainVal && !searchTrackInput.value && !searchArtistInput.value && !searchAlbumInput.value) {
+                if (mainVal && !_isLink(mainVal) && !searchTrackInput.value && !searchArtistInput.value && !searchAlbumInput.value) {
                     searchTrackInput.value = mainVal;
                 }
                 searchTrackInput.focus();
@@ -90,15 +143,9 @@
                 // Collapse: compose main input from advanced fields if they have values
                 const combined = _buildAdvancedQuery();
                 if (combined) searchInput.value = combined;
+                _syncSearchButton();
                 searchInput.focus();
             }
-        });
-
-        // Enter key in any advanced field triggers search
-        [searchTrackInput, searchArtistInput, searchAlbumInput].forEach((inp) => {
-            if (inp) inp.addEventListener("keydown", (e) => {
-                if (e.key === "Enter") doSearch();
-            });
         });
     }
 
@@ -114,10 +161,7 @@
     }
 
     function _getSearchQuery() {
-        if (_advancedMode) {
-            return _buildAdvancedQuery();
-        }
-        return searchInput.value.trim();
+        return (_advancedMode && _buildAdvancedQuery()) || searchInput.value.trim();
     }
 
     function _getAdvancedParams() {
@@ -132,113 +176,15 @@
         return params.join("&");
     }
 
-    // ── Search state for incremental rendering ──────────────────────────
-    let _searchState = null;   // { q, doneSections, rendered }
-    let _latestSearchPayload = null;
-
-    // ── Section modal state ──────────────────────────────────────────────
-    const SECTION_PAGE_SIZE = 50;
-    let _sectionModalKey = null;    // currently open section key
-    let _sectionModalRendered = 0;  // items rendered so far in modal
-    let _sectionModalObserver = null;
-
-    function _openSectionModal(sectionKey) {
-        const d = _latestSearchPayload || {};
-        const searchSource = d.source || "qobuz";
-        let allItems, label, rowRenderer;
-        if (sectionKey === "tracks") {
-            allItems = _isSectionEnabled("tracks") ? _applyServiceFiltersToTracks(d.tracks || []) : [];
-            label = "Tracks"; rowRenderer = _renderTrackRow;
-        } else if (sectionKey === "artists") {
-            allItems = _isSectionEnabled("artists") ? _applyServiceFiltersToItems(d.artists || []) : [];
-            label = "Artists"; rowRenderer = _renderArtistRow;
-        } else if (sectionKey === "albums") {
-            allItems = _isSectionEnabled("albums") ? _applyServiceFiltersToItems(d.albums || []) : [];
-            label = "Albums"; rowRenderer = _renderAlbumRow;
-        } else return;
-
-        if (!allItems.length) return;
-
-        _sectionModalKey = sectionKey;
-        _sectionModalRendered = 0;
-
-        const modal = $("#section-modal");
-        const titleEl = $("#section-modal-title");
-        const countEl = $("#section-modal-count");
-        const bodyEl = $("#section-modal-body");
-
-        titleEl.textContent = label;
-        countEl.textContent = allItems.length;
-
-        // Build initial batch
-        const initialSlice = allItems.slice(0, SECTION_PAGE_SIZE);
-        const html = initialSlice.map((item) => rowRenderer(item, searchSource)).join("");
-        bodyEl.innerHTML = `<div class="section-modal-scroll" id="section-modal-scroll">${html}</div>`;
-        _sectionModalRendered = initialSlice.length;
-        countEl.textContent = `${_sectionModalRendered} / ${allItems.length}`;
-
-        modal.classList.remove("hidden");
-        document.body.style.overflow = "hidden";
-
-        // Set up infinite scroll inside modal
-        _setupSectionModalScroll(sectionKey, allItems, rowRenderer, searchSource);
-    }
-    window.sfOpenSectionModal = _openSectionModal;
-
-    function _setupSectionModalScroll(sectionKey, allItems, rowRenderer, searchSource) {
-        if (_sectionModalObserver) { _sectionModalObserver.disconnect(); _sectionModalObserver = null; }
-        if (_sectionModalRendered >= allItems.length) return;
-
-        const scrollContainer = document.getElementById("section-modal-scroll");
-        if (!scrollContainer) return;
-
-        // Add sentinel
-        let sentinel = document.getElementById("section-modal-sentinel");
-        if (!sentinel) {
-            sentinel = document.createElement("div");
-            sentinel.id = "section-modal-sentinel";
-            sentinel.className = "section-sentinel";
-            sentinel.textContent = "Loading more...";
-            scrollContainer.appendChild(sentinel);
-        }
-
-        _sectionModalObserver = new IntersectionObserver((entries) => {
-            if (!entries[0].isIntersecting) return;
-            const currentCount = _sectionModalRendered;
-            if (currentCount >= allItems.length) {
-                _sectionModalObserver.disconnect();
-                _sectionModalObserver = null;
-                const s = document.getElementById("section-modal-sentinel");
-                if (s) s.remove();
-                return;
-            }
-            const nextBatch = allItems.slice(currentCount, currentCount + SECTION_PAGE_SIZE);
-            if (!nextBatch.length) return;
-            const batchHtml = nextBatch.map((item) => rowRenderer(item, searchSource)).join("");
-            // Insert before sentinel
-            sentinel.insertAdjacentHTML("beforebegin", batchHtml);
-            _sectionModalRendered = currentCount + nextBatch.length;
-            // Update count
-            const countEl = document.getElementById("section-modal-count");
-            if (countEl) countEl.textContent = `${_sectionModalRendered} / ${allItems.length}`;
-            // If all loaded, remove sentinel
-            if (_sectionModalRendered >= allItems.length) {
-                _sectionModalObserver.disconnect();
-                _sectionModalObserver = null;
-                sentinel.remove();
-            }
-        }, { root: scrollContainer, rootMargin: "300px 0px" });
-        _sectionModalObserver.observe(sentinel);
-    }
-
-    window.sfCloseSectionModal = function () {
-        _stopPreview();
-        $("#section-modal").classList.add("hidden");
-        document.body.style.overflow = "";
-        _sectionModalKey = null;
-        _sectionModalRendered = 0;
-        if (_sectionModalObserver) { _sectionModalObserver.disconnect(); _sectionModalObserver = null; }
-    };
+    // ── Search state ────────────────────────────────────────
+    const RESULT_PAGE_SIZE = 50;
+    const RESULT_KINDS = ["tracks", "artists", "albums"];
+    let _latestSearchPayload = null;   // unfiltered, rows in the order of arrival
+    let _searchSeq = 0;                // a newer search or link makes older answers void
+    let _searching = false;
+    let _resultTab = "tracks";
+    let _resultLimit = RESULT_PAGE_SIZE;
+    let _resultDrawn = 0;              // rows of the tab that are in the page
 
     const _defaultSearchFilters = {
         sections: { tracks: true, artists: true, albums: true },
@@ -273,10 +219,6 @@
         return !!_searchFilters.services[key];
     }
 
-    function _applyServiceFiltersToTracks(tracks) {
-        return (tracks || []).filter((t) => _isServiceEnabled(t));
-    }
-
     function _applyServiceFiltersToItems(items) {
         // Generic filter for albums, artists, etc.
         return (items || []).filter((item) => _isServiceEnabled(item));
@@ -285,9 +227,12 @@
     function _renderSearchFilterSummary() {
         const summaryEl = $("#search-filter-summary");
         if (!summaryEl) return;
-        const sectionKeys = Object.keys(_searchFilters.sections).filter((k) => _searchFilters.sections[k]);
-        const serviceKeys = Object.keys(_searchFilters.services).filter((k) => _searchFilters.services[k]);
-        summaryEl.textContent = `${sectionKeys.length} sections · ${serviceKeys.length} services enabled`;
+        const services = Object.values(_searchFilters.services);
+        const on = services.filter(Boolean).length;
+        const sections = Object.values(_searchFilters.sections);
+        const shown = sections.filter(Boolean).length;
+        summaryEl.textContent = (on === services.length ? "All services" : `${on} of ${services.length} services`)
+            + (shown === sections.length ? "" : `, ${shown} of ${sections.length} sections`);
     }
 
     function _syncSearchFilterModalFromState() {
@@ -340,65 +285,28 @@
         merged = _mergeUnique(merged, youtubeTracks || [], "tracks");
         merged = _mergeUnique(merged, deezerTracks || [], "tracks");
         merged = _mergeUnique(merged, soundcloudTracks || [], "tracks");
-        return _applyServiceFiltersToTracks(merged);
+        return merged;
     }
 
     function _rerenderSearchFromState() {
-        const d = _latestSearchPayload || {};
-        const mergedTracks = _composeMergedTracks(
-            d.tracks || [],
-            d.youtube_tracks || [],
-            d.deezer_tracks || [],
-            d.soundcloud_tracks || []
-        );
-        renderSearchResults(
-            mergedTracks,
-            d.artists || [],
-            d.albums || [],
-            d.youtube_tracks || [],
-            d.deezer_tracks || [],
-            d.soundcloud_tracks || [],
-            d.source || ""
-        );
+        _resetResultRows();
+        _renderResults();
     }
 
     async function doSearch() {
         const q = _getSearchQuery();
         if (!q) return;
-        _unwatchSentinel('search-tracks-sentinel');
-
-        // Close any open section modal
-        window.sfCloseSectionModal();
-
-        // Reset incremental state
-        searchPagination = { q, offset: 0, loading: false, hasMore: false };
-        _searchState = { q, doneSections: new Set(), rendered: false };
-
-        // Show loading skeleton
+        const seq = ++_searchSeq;
+        _searching = true;
         _latestSearchPayload = null;
-        showLoading();
-        if (searchFilters) searchFilters.classList.remove("hidden");
+        _resultTab = "tracks";
+        _resetResultRows();
+        showLoading("Searching...");
 
-        // Set up SocketIO listeners for incremental results
-        const onPartial = (payload) => {
-            if (!_searchState) return;
-            if (payload && payload.q && payload.q !== _searchState.q) return;
-            _searchState.doneSections.add(payload.section);
-            // If HTTP response hasn't rendered yet, update incrementally
-            if (!_searchState.rendered) {
-                _applyPartialResults(payload);
-            }
-        };
-        const onDone = (payload) => {
-            if (!_searchState) return;
-            if (payload && payload.q && payload.q !== _searchState.q) return;
-            _searchState.rendered = true;
-            _searchState = null;
-            socket.off("search_partial", onPartial);
-            socket.off("search_done", onDone);
-        };
-        socket.on("search_partial", onPartial);
-        socket.on("search_done", onDone);
+        socket.off("search_partial");
+        socket.on("search_partial", (payload) => {
+            if (seq === _searchSeq && _searching && (!payload.q || payload.q === q)) _applyPartialResults(payload);
+        });
 
         try {
             const sid = socket.id || "";
@@ -407,128 +315,80 @@
             if (advParams) url += `&${advParams}`;
             const resp = await fetch(url);
             const data = await resp.json();
+            if (seq !== _searchSeq) return;
             if (data.error) throw new Error(data.error);
-            const mergedTracks = _composeMergedTracks(
-                data.tracks || [],
-                data.youtube_tracks || [],
-                data.deezer_tracks || [],
-                data.soundcloud_tracks || []
-            );
+            const shown = _latestSearchPayload || {};
+            const tracks = _composeMergedTracks(data.tracks, data.youtube_tracks, data.deezer_tracks, data.soundcloud_tracks);
+            _searching = false;
+            // The rows on screen stay where they are, so new rows go to the end.
             _latestSearchPayload = {
-                ...data,
-                tracks: mergedTracks,
+                source: data.source,
+                source_status: data.source_status,
+                tracks: _mergeUnique(shown.tracks, tracks, "tracks"),
+                artists: _mergeUnique(shown.artists, data.artists, "artists"),
+                albums: _mergeUnique(shown.albums, data.albums, "albums"),
             };
-
-            // Mark all sections as done so socket events are ignored.
-            // Guard against race: search_done can null out _searchState before fetch resolves.
-            if (_searchState && _searchState.q === q) {
-                _searchState.rendered = true;
-                _searchState = null;
-            }
-            socket.off("search_partial", onPartial);
-            socket.off("search_done", onDone);
-
-            searchPagination.hasMore = !!data.has_more;
-            searchPagination.offset = (data.tracks || []).length;
-            renderSearchResults(
-                mergedTracks,
-                data.artists || [],
-                data.albums || [],
-                data.youtube_tracks || [],
-                data.deezer_tracks || [],
-                data.soundcloud_tracks || [],
-                data.source || ""
-            );
+            _renderResults();
         } catch (e) {
-            _searchState = null;
-            socket.off("search_partial", onPartial);
-            socket.off("search_done", onDone);
-            toast(e.message, "error");
-            showEmpty();
+            if (seq !== _searchSeq) return;
+            _searching = false;
+            _latestSearchPayload = null;
+            _resetResultRows();
+            showFailure("Search failed", e.message);
         }
     }
 
     /** Apply incremental partial results from a SocketIO search_partial event. */
-    function _applyPartialResults(payload) {
-        const { section, data, source, has_more, append } = payload;
-        const shouldAppend = !!append;
-
-        if (section === "tracks") {
-            _searchState._tracks = shouldAppend
-                ? _mergeUnique(_searchState._tracks || [], data || [], "tracks")
-                : (data || []);
-        }
-        if (section === "artists") {
-            _searchState._artists = shouldAppend
-                ? _mergeUnique(_searchState._artists || [], data || [], "artists")
-                : (data || []);
-        }
-        if (section === "albums") {
-            _searchState._albums = shouldAppend
-                ? _mergeUnique(_searchState._albums || [], data || [], "albums")
-                : (data || []);
-        }
-        if (section === "youtube_tracks") {
-            _searchState._ytTracks = shouldAppend
-                ? _mergeUnique(_searchState._ytTracks || [], data || [], "tracks")
-                : (data || []);
-            _searchState._tracks = _mergeUnique(_searchState._tracks || [], data || [], "tracks");
-        }
-        if (section === "deezer_tracks") {
-            _searchState._dzTracks = shouldAppend
-                ? _mergeUnique(_searchState._dzTracks || [], data || [], "tracks")
-                : (data || []);
-            _searchState._tracks = _mergeUnique(_searchState._tracks || [], data || [], "tracks");
-        }
-        if (section === "soundcloud_tracks") {
-            _searchState._scTracks = shouldAppend
-                ? _mergeUnique(_searchState._scTracks || [], data || [], "tracks")
-                : (data || []);
-            _searchState._tracks = _mergeUnique(_searchState._tracks || [], data || [], "tracks");
-        }
-
-        const tracks = _searchState._tracks || [];
-        const artists = _searchState._artists || [];
-        const albums = _searchState._albums || [];
-        const ytTracks = _searchState._ytTracks || [];
-        const dzTracks = _searchState._dzTracks || [];
-        const scTracks = _searchState._scTracks || [];
-
-        // Update pagination state if tracks section arrived
-        if (section === "tracks") {
-            searchPagination.hasMore = !!has_more;
-            searchPagination.offset = tracks.length;
-        }
-
-        // For partial: only render sections that have arrived so far
-        const partialSource = source || "qobuz";
-        _latestSearchPayload = {
-            tracks: _searchState._tracks || [],
-            artists: _searchState._artists || [],
-            albums: _searchState._albums || [],
-            youtube_tracks: _searchState._ytTracks || [],
-            deezer_tracks: _searchState._dzTracks || [],
-            soundcloud_tracks: _searchState._scTracks || [],
-            source: partialSource,
-        };
-        _renderIncrementalSearchResults(tracks, artists, albums, ytTracks, dzTracks, scTracks, partialSource);
+    function _applyPartialResults({ section, data, source }) {
+        // Each service also sends its tracks as "tracks", so the other sections add nothing.
+        if (!RESULT_KINDS.includes(section) || !data?.length) return;
+        const next = _latestSearchPayload || { tracks: [], artists: [], albums: [] };
+        next[section] = _mergeUnique(next[section], data, section);
+        if (source) next.source = source;
+        _latestSearchPayload = next;
+        _renderResults();
     }
 
     // ── Individual row renderers ────────────────────────────────────────
 
+    const NO_COVER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 48 48' fill='none' stroke='%23978c83' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V5l12-2v13'/%3E%3Ccircle cx='6' cy='18' r='3'/%3E%3Ccircle cx='18' cy='16' r='3'/%3E%3C/svg%3E";
+    // "error" does not bubble, so listen in the capture phase.
+    document.addEventListener("error", (e) => {
+        if (e.target.matches?.("img.track-cover, img.detail-modal-cover") && e.target.getAttribute("src") !== NO_COVER) e.target.src = NO_COVER;
+    }, true);
+
+    function coverImg(url) {
+        return `<img class="track-cover" src="${url ? esc(url) : NO_COVER}" alt="" loading="lazy">`;
+    }
+
+    function _plural(count, word) {
+        return `${count} ${word}${Number(count) === 1 ? "" : "s"}`;
+    }
+
+    // `call` is script for the click handler. It reads the name `options`.
+    // `source` is script for the source that the dialog opens with.
+    function _optionsBtn(title, call, source) {
+        return `<button type="button" class="icon-btn" aria-label="Download options${title ? ` for ${esc(title)}` : ""}" title="Download options" onclick="window.sfWithOptions('${escJs(title || '')}',(options)=>${call}${source ? `,${source}` : ""})"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg></button>`;
+    }
+
+    function _trackButtons(t) {
+        const args = `'${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}'`;
+        return `${previewBtn(t.preview_url, t.title)}
+                <button type="button" class="btn-dl" onclick="window.sfDownload(${args})">Download</button>
+                ${_optionsBtn(t.title, `window.sfDownload(${args},'',options)`)}`;
+    }
+
     function _renderTrackRow(t, searchSource) {
         return `<div class="track-row">
-            <img class="track-cover" src="${esc(t.cover_url || '')}" alt="" loading="lazy"
-                 onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2248%22 height=%2248%22><rect fill=%22%23262626%22 width=%2248%22 height=%2248%22/></svg>'">
+            ${coverImg(t.cover_url)}
             <div class="track-info">
                 <div class="track-title">${esc(t.title)}</div>
                 <div class="track-artist">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div>
-                <div class="track-meta">${serviceBadge(t.service || (searchSource === "itunes" ? "Apple Music" : "Qobuz"))}${t.isrc ? ' <span>ISRC: ' + esc(t.isrc) + '</span>' : ''}${t.hires ? ' <span>Hi-Res</span>' : ''}${t.sample_rate ? ' <span>' + esc(t.sample_rate) + 'kHz/' + esc(t.bit_depth) + 'bit</span>' : ''}</div>
+                <div class="track-meta">${serviceBadge(t.service || (searchSource === "itunes" ? "Apple Music" : "Qobuz"))}${t.hires ? ' <span>Hi-Res</span>' : ''}${t.sample_rate ? ' <span>' + esc(t.sample_rate) + 'kHz/' + esc(t.bit_depth) + 'bit</span>' : ''}</div>
             </div>
             <span class="track-duration">${fmtDuration(t.duration_ms)}</span>
             <div class="track-actions">
-                ${previewBtn(t.preview_url)}
-                <button class="btn-dl" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title)}','${escJs(t.artist)}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}')">Download</button>
+                ${_trackButtons(t)}
             </div>
         </div>`;
     }
@@ -536,110 +396,129 @@
     function _renderArtistRow(a, searchSource) {
         const src = escJs(a.source || searchSource || 'qobuz');
         return `<div class="track-row artist-row">
-                <img class="track-cover" src="${esc(a.image_url || '')}" alt="" loading="lazy" style="border-radius:50%"
-                     onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2248%22 height=%2248%22><rect fill=%22%23262626%22 width=%2248%22 height=%2248%22 rx=%2224%22/></svg>'">
+                ${coverImg(a.image_url)}
                 <div class="track-info">
                     <div class="track-title">${esc(a.name)}</div>
-                    <div class="track-artist">${a.albums_count ? esc(a.albums_count) + ' albums' : 'Artist'}</div>
+                    <div class="track-artist">${a.albums_count ? esc(_plural(a.albums_count, "album")) : 'Artist'}</div>
                     <div class="track-meta">${serviceBadge(a.service || (searchSource === "itunes" ? "Apple Music" : "Qobuz"))}</div>
                 </div>
                 <div class="track-actions album-actions">
-                    <button class="btn-ghost" onclick="window.sfOpenDetailModal('artist','${escJs(a.id || '')}','${src}','${escJs(a.name || '')}','','${escJs(a.image_url || '')}')">View</button>
+                    <button type="button" class="btn-ghost" onclick="window.sfOpenDetailModal('artist','${escJs(a.id || '')}','${src}','${escJs(a.name || '')}','','${escJs(a.image_url || '')}')">View</button>
                 </div>
             </div>`;
     }
 
     function _renderAlbumRow(al, searchSource) {
         const src = escJs(al.source || searchSource || 'qobuz');
+        const args = `'${escJs(al.id || '')}','${src}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}'`;
         return `<div class="track-row album-row">
-                <img class="track-cover" src="${esc(al.cover_url || '')}" alt="" loading="lazy"
-                     onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2248%22 height=%2248%22><rect fill=%22%23262626%22 width=%2248%22 height=%2248%22/></svg>'">
+                ${coverImg(al.cover_url)}
                 <div class="track-info">
                     <div class="track-title">${esc(al.title)}</div>
-                    <div class="track-artist">${esc(al.artist)}${al.tracks_count ? ' · ' + esc(al.tracks_count) + ' tracks' : ''}${al.release_date ? ' · ' + esc(al.release_date.substring(0, 4)) : ''}</div>
+                    <div class="track-artist">${esc(al.artist)}${al.tracks_count ? ' · ' + esc(_plural(al.tracks_count, "track")) : ''}${al.release_date ? ' · ' + esc(al.release_date.substring(0, 4)) : ''}</div>
                     <div class="track-meta">${serviceBadge(al.service || (searchSource === "itunes" ? "Apple Music" : "Qobuz"))}${al.hires ? ' <span>Hi-Res</span>' : ''}</div>
                 </div>
                 <div class="track-actions album-actions">
-                    <button class="btn-ghost" onclick="window.sfOpenDetailModal('album','${escJs(al.id || '')}','${src}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">View</button>
-                    <button class="btn-dl" onclick="window.sfDownloadAlbum('${escJs(al.id || '')}','${src}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">Download Album</button>
+                    <button type="button" class="btn-ghost" onclick="window.sfOpenDetailModal('album','${escJs(al.id || '')}','${src}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">View</button>
+                    <button type="button" class="btn-dl" onclick="window.sfDownloadAlbum(${args})">Download album</button>
+                    ${_optionsBtn(al.title, `window.sfDownloadAlbum(${args},options)`)}
                 </div>
             </div>`;
     }
 
-    // ── Section heading builder (click opens modal) ───────────────────
-
-    const _chevronSvg = '<svg class="section-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
-
-    function _buildSectionHeading(sectionKey, label, totalCount) {
-        return `<div class="results-section" id="${sectionKey}-results-section">
-            <h3 class="results-heading" data-section-heading="${sectionKey}" onclick="window.sfOpenSectionModal('${escJs(sectionKey)}')">
-                ${_chevronSvg}${esc(label)}<span class="section-count">${totalCount}</span>
-            </h3>
-        </div>`;
+    /** One row of a track list in the album dialog and the link view. */
+    function _renderAlbumTrackRow(t, number) {
+        return `<div class="expand-row">
+                    <span class="expand-index">${esc(String(number).padStart(2, "0"))}</span>
+                    <span class="expand-main">${esc(t.title || "Untitled")}${t.artist ? ` <span class="text-muted">- ${esc(t.artist)}</span>` : ""}</span>
+                    <span class="expand-time">${fmtDuration(t.duration_ms || 0)}</span>
+                    <span class="expand-action">
+                        ${_trackButtons(t)}
+                    </span>
+                </div>`;
     }
 
-    function _renderSectionWithPaging(sectionKey, label, allItems, rowRenderer, searchSource) {
-        if (!allItems.length) return '';
-        return _buildSectionHeading(sectionKey, label, allItems.length);
+    function _collectionActions(tracks, title, fn, args = "") {
+        const lengths = tracks.map((t) => Number(t.duration_ms));
+        const total = lengths.every((ms) => ms > 0) ? `, ${Math.round(lengths.reduce((a, b) => a + b, 0) / 60000)} min` : "";
+        return `<div class="collection-actions">
+                <button type="button" class="btn-primary" onclick="${fn}(${args})">Download all</button>
+                ${_optionsBtn(title, `${fn}(${args}${args ? "," : ""}options)`)}
+                <span class="hint">${_plural(tracks.length, "track")}${total}</span>
+            </div>`;
     }
 
-    // ── Section renderers (used by incremental + final) ─────────────────
+    // ── Result tabs and list ────────────────────────────────
 
-    function _renderArtistsSection(artists, searchSource) {
-        return _renderSectionWithPaging("artists", "Artists", artists, _renderArtistRow, searchSource);
+    function _visibleResults() {
+        const d = _latestSearchPayload || {};
+        return Object.fromEntries(RESULT_KINDS.map((kind) =>
+            [kind, _isSectionEnabled(kind) ? _applyServiceFiltersToItems(d[kind] || []) : []]));
     }
 
-    function _renderAlbumsSection(albums, searchSource) {
-        return _renderSectionWithPaging("albums", "Albums", albums, _renderAlbumRow, searchSource);
+    // The preview stops because its row goes away.
+    function _resetResultRows() {
+        _stopPreview();
+        _unwatchSentinel("results-sentinel");
+        _resultDrawn = 0;
+        _resultLimit = RESULT_PAGE_SIZE;
+        $("#tracks-list").innerHTML = "";
     }
 
-    function _renderTracksSection(tracks, searchSource) {
-        return _renderSectionWithPaging("tracks", "Tracks", tracks, _renderTrackRow, searchSource);
-    }
-
-    /** Render only the sections that have data so far, with loading indicators for pending sections. */
-    function _renderIncrementalSearchResults(tracks, artists, albums, youtubeTracks, deezerTracks, soundcloudTracks, searchSource) {
+    // Adds rows only, so the scroll position and a playing preview survive.
+    function _renderResults() {
+        if (!_latestSearchPayload) return;
+        const results = _visibleResults();
+        const found = RESULT_KINDS.filter((kind) => results[kind].length);
+        if (_searching && !found.length) return;
         hideAll();
-        const results = $("#search-results");
-        const list = $("#tracks-list");
-        results.classList.remove("hidden");
+        $("#search-results").classList.remove("hidden");
         _renderUnavailable();
+        $("#search-progress").textContent = _searching ? "Searching more services..." : "";
 
-        const visibleTracks = _isSectionEnabled("tracks") ? _applyServiceFiltersToTracks(tracks) : [];
-        const visibleArtists = _isSectionEnabled("artists") ? _applyServiceFiltersToItems(artists) : [];
-        const visibleAlbums = _isSectionEnabled("albums") ? _applyServiceFiltersToItems(albums) : [];
-
-        const allEmpty = !visibleTracks.length && !visibleArtists.length && !visibleAlbums.length;
-        if (allEmpty) {
-            list.innerHTML = '<p class="text-muted">Waiting for results...</p>';
-            return;
+        if (!_searching && !results[_resultTab].length && found.length) {
+            _resetResultRows();
+            _resultTab = found[0];
+        }
+        for (const kind of RESULT_KINDS) {
+            const tab = $(`#result-tab-${kind}`);
+            tab.disabled = !results[kind].length;
+            tab.classList.toggle("active", kind === _resultTab);
+            tab.setAttribute("aria-pressed", String(kind === _resultTab));
+            $(`#result-count-${kind}`).textContent = results[kind].length;
         }
 
-        let html = "";
-
-        // Artists
-        if (visibleArtists.length) {
-            html += _renderArtistsSection(visibleArtists, searchSource);
-        } else if (_isSectionEnabled("artists") && _searchState && !_searchState.doneSections.has("artists")) {
-            html += '<div class="results-section"><h3 class="results-heading">' + _chevronSvg + 'Artists<span class="section-count">...</span></h3></div>';
+        const list = $("#tracks-list");
+        const items = results[_resultTab];
+        const row = { tracks: _renderTrackRow, artists: _renderArtistRow, albums: _renderAlbumRow }[_resultTab];
+        if (!items.length) {
+            _resultDrawn = 0;
+            list.innerHTML = _searching ? `<p class="text-muted">Waiting for ${_resultTab}...</p>`
+                : '<div class="empty-state"><p class="empty-title">No results found</p><p class="hint">Try other words, or change the filter.</p></div>';
+        } else {
+            if (!_resultDrawn) list.innerHTML = "";
+            const next = items.slice(_resultDrawn, _resultLimit);
+            list.insertAdjacentHTML("beforeend", next.map((item) => row(item, _latestSearchPayload.source || "qobuz")).join(""));
+            _resultDrawn += next.length;
         }
-
-        // Albums
-        if (visibleAlbums.length) {
-            html += _renderAlbumsSection(visibleAlbums, searchSource);
-        } else if (_isSectionEnabled("albums") && _searchState && !_searchState.doneSections.has("albums")) {
-            html += '<div class="results-section"><h3 class="results-heading">' + _chevronSvg + 'Albums<span class="section-count">...</span></h3></div>';
-        }
-
-        // Tracks
-        if (visibleTracks.length) {
-            html += _renderTracksSection(visibleTracks, searchSource);
-        } else if (_isSectionEnabled("tracks") && _searchState && !_searchState.doneSections.has("tracks")) {
-            html += '<div class="results-section"><h3 class="results-heading">' + _chevronSvg + 'Tracks<span class="section-count">...</span></h3></div>';
-        }
-
-        list.innerHTML = html;
+        const more = _resultDrawn < items.length;
+        $("#results-sentinel").classList.toggle("hidden", !more);
+        // Watch again each time: an observer only reports a change.
+        if (more) _watchSentinel("results-sentinel", () => { _resultLimit += RESULT_PAGE_SIZE; _renderResults(); });
+        else _unwatchSentinel("results-sentinel");
     }
+
+    $$("#result-tabs .tab").forEach((tab) => {
+        tab.addEventListener("click", () => {
+            _resetResultRows();
+            _resultTab = tab.dataset.result;
+            _renderResults();
+        });
+    });
+
+    $$(".nav-tab").forEach((tab) => {
+        tab.addEventListener("click", () => { if (tab.dataset.page !== "search") _stopPreview(); });
+    });
 
     // Names a service only when every one of its tasks failed. Keys match the filter modal.
     function _renderUnavailable() {
@@ -655,152 +534,76 @@
         line.classList.toggle("hidden", !failed.length);
     }
 
-    async function loadMoreSearch() {
-        // Search API is now single-call and non-paginated.
-        return;
-    }
-
-    function renderSearchResults(tracks, artists, albums, youtubeTracks, deezerTracks, soundcloudTracks, searchSource) {
-        hideAll();
-        const results = $("#search-results");
-        const list = $("#tracks-list");
-        _renderUnavailable();
-        const visibleTracks = _isSectionEnabled("tracks") ? _applyServiceFiltersToTracks(tracks) : [];
-        const visibleArtists = _isSectionEnabled("artists") ? _applyServiceFiltersToItems(artists) : [];
-        const visibleAlbums = _isSectionEnabled("albums") ? _applyServiceFiltersToItems(albums) : [];
-
-        if (!visibleTracks.length && !visibleArtists.length && !visibleAlbums.length) {
-            list.innerHTML = '<p class="text-muted">No results found.</p>';
-            results.classList.remove("hidden");
-            return;
-        }
-        results.classList.remove("hidden");
-        let html = "";
-
-        // Artists section
-        if (visibleArtists.length) {
-            html += _renderArtistsSection(visibleArtists, searchSource);
-        }
-
-        // Albums section
-        if (visibleAlbums.length) {
-            html += _renderAlbumsSection(visibleAlbums, searchSource);
-        }
-
-        // Tracks section
-        if (visibleTracks.length) {
-            html += _renderTracksSection(visibleTracks, searchSource);
-        }
-
-        list.innerHTML = html;
-    }
-
-
-    function appendSearchTracks(tracks, hasMore, searchSource) {
-        // Legacy — now handled by per-section infinite scroll
-        return;
-    }
-
     // ── URL Resolve ─────────────────────────────────────────
     let _resolvedTrackDownloadContext = null;
 
-    $("#btn-resolve").addEventListener("click", doResolve);
-    urlInput.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") doResolve();
-    });
-
     async function doResolve() {
-        const url = urlInput.value.trim();
+        const url = _linkIn(searchInput.value);
         if (!url) return;
-        showLoading();
+        const seq = ++_searchSeq;
+        _searching = false;
+        _latestSearchPayload = null;
+        _resetResultRows();
+        showLoading("Opening link...");
         try {
             const resp = await fetch(`/api/resolve?url=${encodeURIComponent(url)}`);
             const data = await resp.json();
+            if (seq !== _searchSeq) return;
             if (data.error) throw new Error(data.error);
             const parsed = data.parsed || {};
-            // If the URL resolves to an album, expand it into tracks
-            if (parsed.type === "album") {
-                try {
-                    const albumResp = await fetch(`/api/resolve/album?url=${encodeURIComponent(url)}`);
-                    const albumData = await albumResp.json();
-                    if (albumData.tracks && albumData.tracks.length > 0) {
-                        renderAlbumResults(url, albumData, data);
-                        return;
-                    }
-                    toast(albumData.error || "Could not expand album tracks", "error");
-                    showEmpty();
-                    return;
-                } catch (albumErr) {
-                    toast("Failed to expand album: " + (albumErr.message || "unknown error"), "error");
-                    showEmpty();
-                    return;
-                }
-            }
-            // If the URL resolves to a playlist, expand it into tracks
-            if (parsed.type === "playlist") {
-                try {
-                    const plResp = await fetch(`/api/resolve/playlist?url=${encodeURIComponent(url)}`);
-                    const plData = await plResp.json();
-                    if (plData.tracks && plData.tracks.length > 0) {
-                        renderPlaylistResults(url, plData, data);
-                        return;
-                    }
-                    toast(plData.error || "Could not expand playlist tracks", "error");
-                    showEmpty();
-                    return;
-                } catch (plErr) {
-                    toast("Failed to expand playlist: " + (plErr.message || "unknown error"), "error");
-                    showEmpty();
-                    return;
-                }
+            // An album or playlist link: expand it into tracks
+            if (parsed.type === "album" || parsed.type === "playlist") {
+                const listResp = await fetch(`/api/resolve/${parsed.type}?url=${encodeURIComponent(url)}`);
+                const list = await listResp.json();
+                if (seq !== _searchSeq) return;
+                if (!list.tracks?.length) throw new Error(list.error || `Could not open this ${parsed.type}.`);
+                (parsed.type === "album" ? renderAlbumResults : renderPlaylistResults)(url, list, data);
+                return;
             }
             renderResolveResults(url, data);
         } catch (e) {
-            toast(e.message, "error");
-            showEmpty();
+            if (seq !== _searchSeq) return;
+            showFailure("Could not open this link", e.message);
         }
     }
 
-    function renderAlbumResults(url, albumData, resolveData) {
+    function _linkHead(cover, title, lines) {
+        // An <img>, not a CSS url(): the cover address comes from a service.
+        const backdrop = cover ? `<img class="link-backdrop" src="${esc(cover)}" alt="" aria-hidden="true">` : "";
+        return `<div class="link-head">
+                ${backdrop}
+                ${coverImg(cover)}
+                <div><h2>${esc(title)}</h2>${lines.filter(Boolean).map((line) => `<p>${esc(line)}</p>`).join("")}</div>
+            </div>`;
+    }
+
+    function _renderCollection(cover, title, line, tracks, download, number) {
         hideAll();
         const card = $("#resolve-results");
         card.classList.remove("hidden");
+        card.innerHTML = `${_linkHead(cover, title, [line])}
+            ${_collectionActions(tracks, title, download)}
+            <div class="expand-list">${tracks.map((t, i) => _renderAlbumTrackRow(t, number(t, i))).join("")}</div>`;
+    }
 
+    function renderAlbumResults(url, albumData, resolveData) {
         const tracks = albumData.tracks || [];
-        const firstTrack = tracks[0] || {};
-        const albumName = firstTrack.album || "";
-        const artistName = firstTrack.artist || "";
-        const coverUrl = firstTrack.cover_url || "";
-
-        let html = '';
-        if (albumName || artistName) {
-            html += `<div class="info-row" style="margin-bottom:8px"><strong>Album:</strong> ${esc(albumName)}</div>`;
-            html += `<div class="info-row" style="margin-bottom:8px"><strong>Artist:</strong> ${esc(artistName)}</div>`;
-            html += `<div class="info-row" style="margin-bottom:12px"><strong>Tracks:</strong> ${tracks.length}</div>`;
-        }
-        html += `<button class="btn-primary" style="margin-bottom:12px" onclick="window._sfDownloadAlbumTracks()">Download All (${tracks.length} tracks)</button>`;
-        html += '<div style="max-height:400px;overflow-y:auto">';
-        tracks.forEach((t, i) => {
-            html += `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border, #333)">`;
-            html += `<span>${i+1}. ${esc(t.title || 'Unknown')} — ${esc(t.artist || '')}</span>`;
-            html += `<button class="btn-ghost" style="font-size:12px;padding:2px 8px" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}')">Download</button>`;
-            html += `</div>`;
-        });
-        html += '</div>';
-
-        $("#platform-list").innerHTML = "";
-        $("#resolve-actions").innerHTML = html;
+        const first = tracks[0] || {};
+        _renderCollection(first.cover_url || resolveData?.cover_url,
+            first.album || resolveData?.album || resolveData?.title || "Album",
+            first.artist || resolveData?.artist, tracks, "window._sfDownloadAlbumTracks",
+            (t, i) => t.track_number || i + 1);
 
         // Store tracks for "Download All" button
         window._albumTracksCache = tracks;
-        window._sfDownloadAlbumTracks = async function() {
+        window._sfDownloadAlbumTracks = async function(options) {
             const tks = window._albumTracksCache || [];
             if (!tks.length) return;
             try {
                 const resp = await fetch("/api/download/batch", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ tracks: tks }),
+                    body: JSON.stringify({ tracks: tks, options }),
                 });
                 const data = await resp.json();
                 if (data.error) throw new Error(data.error);
@@ -813,39 +616,22 @@
     }
 
     function renderPlaylistResults(url, playlistData, resolveData) {
-        hideAll();
-        const card = $("#resolve-results");
-        card.classList.remove("hidden");
-
         const tracks = playlistData.tracks || [];
-        const platform = playlistData.platform || "";
-        const firstTrack = tracks[0] || {};
-        const coverUrl = firstTrack.cover_url || "";
-
-        let html = '';
-        html += `<div class="info-row" style="margin-bottom:8px"><strong>Playlist</strong> · ${esc(platform)} · ${tracks.length} tracks</div>`;
-        html += `<button class="btn-primary" style="margin-bottom:12px" onclick="window._sfDownloadPlaylistTracks()">Download All (${tracks.length} tracks)</button>`;
-        html += '<div style="max-height:400px;overflow-y:auto">';
-        tracks.forEach((t, i) => {
-            html += `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border, #333)">`;
-            html += `<span>${i+1}. ${esc(t.title || 'Unknown')} — ${esc(t.artist || '')}</span>`;
-            html += `<button class="btn-ghost" style="font-size:12px;padding:2px 8px" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}')">Download</button>`;
-            html += `</div>`;
-        });
-        html += '</div>';
-
-        $("#platform-list").innerHTML = "";
-        $("#resolve-actions").innerHTML = html;
+        const platform = { spotify: "Spotify", youtube: "YouTube Music", apple_music: "Apple Music",
+            soundcloud: "SoundCloud" }[playlistData.platform] || playlistData.platform;
+        const kind = platform ? `${platform} playlist` : "Playlist";
+        _renderCollection(tracks[0]?.cover_url, resolveData?.title || kind, resolveData?.title ? kind : "", tracks, "window._sfDownloadPlaylistTracks",
+            (t, i) => i + 1);
 
         window._playlistTracksCache = tracks;
-        window._sfDownloadPlaylistTracks = async function() {
+        window._sfDownloadPlaylistTracks = async function(options) {
             const tks = window._playlistTracksCache || [];
             if (!tks.length) return;
             try {
                 const resp = await fetch("/api/download/batch", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ tracks: tks }),
+                    body: JSON.stringify({ tracks: tks, options }),
                 });
                 const data = await resp.json();
                 if (data.error) throw new Error(data.error);
@@ -872,84 +658,53 @@
             { key: "deezer", name: "Deezer", url: data.deezer_url },
             { key: "youtube", name: "YouTube Music", url: data.youtube_url, available: data.youtube },
             { key: "soundcloud", name: "SoundCloud", url: data.soundcloud_url },
-            { key: "apple", name: "Apple Music (metadata only)", url: data.apple_url },
         ];
-
-        $("#platform-list").innerHTML = platforms.map((p) => {
-            const avail = p.url || p.available;
-            return `
-                <div class="platform-item ${avail ? 'available' : 'unavailable'}" data-platform="${p.key}" data-url="${esc(p.url || '')}">
-                    <span class="platform-name">${p.name}</span>
-                    <span class="platform-status">${avail ? '✓' : '✕'}</span>
-                </div>`;
-        }).join("");
-
-        // Add click handler for platform selection
-        $("#platform-list").querySelectorAll(".platform-item.available").forEach((el) => {
-            if (el.dataset.platform === "apple") {
-                el.title = "Apple Music provides metadata only; choose another download source";
-                return;
-            }
-            el.style.cursor = "pointer";
-            el.addEventListener("click", () => {
-                $("#platform-list").querySelectorAll(".platform-item").forEach((e) => e.style.outline = "");
-                el.style.outline = "2px solid var(--primary)";
-                el.style.outlineOffset = "2px";
-                window._selectedPlatform = el.dataset.platform;
-                window._selectedUrl = el.dataset.url;
-            });
-        });
-
         const isrc = data.isrc || "";
         const parsed = data.parsed || {};
         const title = data.title || parsed.title || "";
         const artist = data.artist || parsed.artist || "";
         const album = data.album || "";
-        const isPlaylist = parsed.type === "playlist" || /playlist/.test(url);
-        const isAlbum = parsed.type === "album";
-        let actionsHtml = '';
-        if (isrc) {
-            actionsHtml += `<div class="info-row"><strong>ISRC:</strong> ${esc(isrc)}</div>`;
-        }
-        if (title || artist) {
-            actionsHtml += `<div class="info-row"><strong>Track:</strong> ${esc(title)}</div>`;
-            actionsHtml += `<div class="info-row"><strong>Artist:</strong> ${esc(artist)}</div>`;
-        }
+
+        let html = _linkHead(data.cover_url, title || "Unknown track",
+            [artist, [album, fmtDuration(data.duration_ms)].filter(Boolean).join(" · "), title ? "" : url]);
         if (data.metadata_error) {
-            actionsHtml += `<div class="info-row text-danger">Metadata lookup failed: ${esc(data.metadata_error)}</div>`;
+            html += `<p class="text-danger">Metadata lookup failed: ${esc(data.metadata_error)}</p>`;
         }
-        // Playlist download button
-        if (isPlaylist) {
-            const src = parsed.platform === "spotify" ? "spotify" : "apple_music";
-            actionsHtml += `<button class="btn-primary" style="margin-top:12px" onclick="window.sfDownloadPlaylist('${escJs(url)}','${escJs(src)}')">Download Playlist</button>`;
-        } else if (isAlbum) {
-            // Album URL reached renderResolveResults (album expansion likely failed) — try again via download/album
-            const albumId = parsed.id || "";
-            const src = parsed.platform || "qobuz";
-            actionsHtml += `<button class="btn-primary" style="margin-top:12px" onclick="window.sfDownloadAlbum('${escJs(albumId)}','${escJs(src)}','${escJs(album)}','${escJs(artist)}','')">Download Album</button>`;
-        } else {
-            // Single track download button - use selected platform URL or fallbacks at click time
-            // No downloader reads these links. For all others the pasted link is enough.
-            const noDownload = ["monochrome", "slsknet"].includes(parsed.platform)
-                || (parsed.platform === "qobuz" && !title);
-            _resolvedTrackDownloadContext = {
-                isrc,
-                title,
-                artist,
-                album,
-                coverUrl: data.cover_url || "",
-                durationMs: data.duration_ms || 0,
-                year: data.year || "",
-                fallbackUrl: noDownload ? "" : url,
-            };
-            actionsHtml += `<button class="btn-primary" style="margin-top:12px" onclick="window.sfDownloadResolvedTrack()">Download Track</button>`;
-        }
-        $("#resolve-actions").innerHTML = actionsHtml;
+        // Single track download button - use selected platform URL or fallbacks at click time
+        // No downloader reads these links. For all others the pasted link is enough.
+        const noDownload = ["monochrome", "slsknet"].includes(parsed.platform)
+            || (parsed.platform === "qobuz" && !title);
+        _resolvedTrackDownloadContext = {
+            isrc,
+            title,
+            artist,
+            album,
+            coverUrl: data.cover_url || "",
+            durationMs: data.duration_ms || 0,
+            year: data.year || "",
+            fallbackUrl: noDownload ? "" : url,
+        };
+        const source = (key, link, name, state = "") => `<label class="checkbox-label"><input type="radio" name="link-source" value="${key}" data-url="${esc(link || "")}" onchange="window._selectedPlatform=this.value;window._selectedUrl=this.dataset.url"${state}>${name}</label>`;
+        const missing = platforms.filter((p) => !(p.url || p.available)).map((p) => p.name);
+        html += `<fieldset class="source-list"><legend>Download from</legend>
+            ${source("", "", "Best available", " checked")}
+            ${platforms.filter((p) => p.url || p.available).map((p) => source(p.key, p.url, p.name)).join("")}
+            ${data.apple_url ? source("apple", "", "Apple Music (track data only)", " disabled") : ""}
+        </fieldset>
+        ${missing.length ? `<p class="hint">Not found on ${missing.join(", ")}</p>` : ""}
+        <div class="link-actions">
+            <button type="button" class="btn-primary" onclick="window.sfDownloadResolvedTrack()">Download</button>
+            ${_optionsBtn(title || "Track", "window.sfDownloadResolvedTrack(options)", "window._selectedPlatform||''")}
+        </div>`;
+        if (isrc) html += `<p class="hint">ISRC: ${esc(isrc)}</p>`;
+        card.innerHTML = html;
     }
 
-    window.sfDownloadResolvedTrack = function () {
+    window.sfDownloadResolvedTrack = function (options) {
         const ctx = _resolvedTrackDownloadContext || {};
-        const dlUrl = (window._selectedUrl || ctx.fallbackUrl || "").trim();
+        // The dialog can change the source. Then the pasted link is right, not the link of the radio button.
+        const changed = options && options.source !== (window._selectedPlatform || "");
+        const dlUrl = ((changed ? ctx.fallbackUrl || window._selectedUrl : window._selectedUrl || ctx.fallbackUrl) || "").trim();
         if (!dlUrl && !ctx.isrc) {
             toast("No downloadable source URL found for this track", "error");
             return;
@@ -957,17 +712,17 @@
         window.sfDownload(
             dlUrl, ctx.isrc || "", ctx.title || "", ctx.artist || "", ctx.album || "",
             ctx.coverUrl || "", ctx.durationMs || 0, 0, 0, 0, ctx.year || "",
-            window._selectedPlatform || ""
+            window._selectedPlatform || "", options
         );
     };
 
     // ── Download ────────────────────────────────────────────
-    window.sfDownload = async function (url, isrc, title, artist, album, cover, durationMs, trackNumber, totalTracks, discNumber, year, source) {
+    window.sfDownload = async function (url, isrc, title, artist, album, cover, durationMs, trackNumber, totalTracks, discNumber, year, source, options) {
         try {
             const resp = await fetch("/api/download", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ url, isrc, title, artist, album, cover_url: cover, duration_ms: durationMs, track_number: trackNumber || 0, total_tracks: totalTracks || 0, disc_number: discNumber || 0, year: year || "", source: source || "" }),
+                body: JSON.stringify({ url, isrc, title, artist, album, cover_url: cover, duration_ms: durationMs, track_number: trackNumber || 0, total_tracks: totalTracks || 0, disc_number: discNumber || 0, year: year || "", source: source || "", options }),
             });
             const data = await resp.json();
             if (data.error) throw new Error(data.error);
@@ -978,7 +733,7 @@
         }
     };
 
-    window.sfDownloadAlbum = async function (albumId, source, album, artist, coverUrl) {
+    window.sfDownloadAlbum = async function (albumId, source, album, artist, coverUrl, options) {
         if (!albumId) {
             toast("Missing album id", "error");
             return;
@@ -993,6 +748,7 @@
                     album,
                     artist,
                     cover_url: coverUrl,
+                    options,
                 }),
             });
             const data = await resp.json();
@@ -1004,30 +760,84 @@
         }
     };
 
-    window.sfDownloadPlaylist = async function (playlistUrl, source) {
-        if (!playlistUrl) {
-            toast("Missing playlist URL", "error");
+    // ── Download options ────────────────────────────────────
+    const OPTION_NAMES = ["source", "quality", "format", "resample", "lyrics", "cover", "details"];
+    const OPTION_CHECKS = ["resample", "lyrics", "cover", "details"];
+    let _lastOptions = null;   // remembered until the page is closed
+
+    async function settingsOptions() {
+        const resp = await fetch("/api/settings");
+        if (!resp.ok) throw new Error("Could not load the settings");
+        const s = await resp.json();
+        return {
+            source: "", quality: s.quality || "LOSSLESS", format: "original",
+            resample: s.auto_resample !== false, lyrics: s.embed_lyrics !== false, cover: true, details: true,
+        };
+    }
+
+    function readOptions() {
+        return Object.fromEntries(OPTION_NAMES.map((name) =>
+            [name, $(`#option-${name}`)[OPTION_CHECKS.includes(name) ? "checked" : "value"]]));
+    }
+
+    function fillOptions(options) {
+        OPTION_NAMES.forEach((name) => {
+            $(`#option-${name}`)[OPTION_CHECKS.includes(name) ? "checked" : "value"] = options[name];
+        });
+        updateOptionsSummary();
+    }
+
+    function updateOptionsSummary() {
+        const o = readOptions();
+        const mp3 = o.format === "mp3";
+        $("#option-resample").disabled = mp3;
+        const source = $("#option-source");
+        const tags = [o.lyrics && "lyrics", o.cover && "cover art", o.details && "details"].filter(Boolean);
+        const last = tags.pop();
+        $("#options-summary").textContent = [
+            { original: "Original format", mp3: "MP3" }[o.format],
+            o.source ? `from ${source.options[source.selectedIndex].text}` : "automatic source",
+            o.quality === "HI_RES" ? "Hi-Res where possible" : "",
+            o.resample && !mp3 ? "FLAC files at 192 kHz" : "",
+            last ? `with ${tags.length ? `${tags.join(", ")} and ` : ""}${last}` : "without new tags",
+        ].filter(Boolean).join(", ");
+    }
+
+    /** Ask for the options of one download, then call start(options). */
+    window.sfWithOptions = async function (title, start, source) {
+        const modal = $("#options-modal");
+        try {
+            const options = _lastOptions || await settingsOptions();
+            fillOptions(source === undefined ? options : { ...options, source });
+        } catch (e) {
+            toast(e.message, "error");
             return;
         }
+        $("#options-subject").textContent = title || "";
+        $("#options-download").onclick = () => {
+            const options = readOptions();
+            // A source that only came from the caller is not a choice for later downloads.
+            _lastOptions = options.source === source ? { ...options, source: _lastOptions?.source || "" } : options;
+            closeDialog(modal);
+            start({ ...options });
+        };
+        openDialog(modal);
+    };
+
+    $("#options-modal").addEventListener("change", updateOptionsSummary);
+    $("#options-reset").addEventListener("click", async () => {
         try {
-            const resp = await fetch("/api/download/playlist", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    url: playlistUrl,
-                    source: source || "apple_music",
-                }),
-            });
-            const data = await resp.json();
-            if (data.error) throw new Error(data.error);
-            toast(`Queued ${data.count || 0} playlist tracks`, "success");
-            updateQueueBadge();
+            fillOptions(await settingsOptions());
         } catch (e) {
             toast(e.message, "error");
         }
-    };
+    });
+    $("#btn-close-options").addEventListener("click", () => closeDialog($("#options-modal")));
+    $("#options-cancel").addEventListener("click", () => closeDialog($("#options-modal")));
 
+    let _detailSeq = 0;   // a newer open makes older answers void
     window.sfOpenDetailModal = async function (kind, id, source, title, subtitle, coverUrl) {
+        const seq = ++_detailSeq;
         const modal = $("#detail-modal");
         const coverEl = $("#detail-modal-cover");
         const titleEl = $("#detail-modal-title");
@@ -1036,43 +846,32 @@
 
         titleEl.textContent = title || (kind === "album" ? "Album" : "Artist");
         subtitleEl.textContent = subtitle || "";
-        coverEl.src = coverUrl || "";
-        coverEl.style.borderRadius = kind === "artist" ? "50%" : "var(--radius)";
+        coverEl.src = coverUrl || NO_COVER;
+        coverEl.classList.toggle("round", kind === "artist");
+        _stopPreview();
         bodyEl.innerHTML = '<p class="text-muted">Loading details...</p>';
-        modal.classList.remove("hidden");
-        document.body.style.overflow = "hidden";
+        openDialog(modal);
 
         try {
             const qs = new URLSearchParams({ kind, id, source });
             const resp = await fetch(`/api/search/expand?${qs.toString()}`);
             const data = await resp.json();
+            if (seq !== _detailSeq) return;
             if (data.error) throw new Error(data.error);
-            bodyEl.innerHTML = renderExpandItems(kind, data.items || [], source);
+            const items = data.items || [];
+            const args = [id, source, title, subtitle, coverUrl].map((v) => `'${escJs(v || "")}'`).join(",");
+            bodyEl.innerHTML = (kind === "album" && items.length ? _collectionActions(items, title, "window.sfDownloadAlbum", args) : "")
+                + renderExpandItems(kind, items, source);
         } catch (e) {
+            if (seq !== _detailSeq) return;
             bodyEl.innerHTML = `<p class="text-danger">${esc(e.message)}</p>`;
             toast(e.message, "error");
         }
     };
 
     window.sfCloseDetailModal = function () {
-        $("#detail-modal").classList.add("hidden");
-        document.body.style.overflow = "";
-    };
-
-    // Close detail or section modal on Escape
-    document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
-            if (!$("#detail-modal").classList.contains("hidden")) {
-                window.sfCloseDetailModal();
-            } else if (!$("#section-modal").classList.contains("hidden")) {
-                window.sfCloseSectionModal();
-            }
-        }
-    });
-
-    // Keep legacy function for backward compat but redirect to modal
-    window.sfToggleSearchExpand = async function (btn, kind, id, source) {
-        window.sfOpenDetailModal(kind, id, source, '', '', '');
+        _stopPreview();
+        closeDialog($("#detail-modal"));
     };
 
     function renderExpandItems(kind, items, source) {
@@ -1080,296 +879,254 @@
             return '<p class="text-muted">No details available.</p>';
         }
         if (kind === "album") {
-            return `<div class="expand-list">${items.map((t) => `
-                <div class="expand-row">
-                    <span class="expand-index">${t.track_number ? esc(String(t.track_number).padStart(2, "0")) : "--"}</span>
-                    <span class="expand-main">${esc(t.title || "Untitled")}${t.artist ? ` <span class="text-muted">- ${esc(t.artist)}</span>` : ""}</span>
-                    <span class="expand-time">${fmtDuration(t.duration_ms || 0)}</span>
-                    <span class="expand-action">
-                        <button class="btn-ghost" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}')">Download</button>
-                    </span>
-                </div>
-            `).join("")}</div>`;
+            return `<div class="expand-list">${items.map((t, i) => _renderAlbumTrackRow(t, t.track_number || i + 1)).join("")}</div>`;
         }
 
         return `<div class="expand-list">${items.map((al) => `
             <div class="expand-row">
                 <span class="expand-index"></span>
                 <span class="expand-main">${esc(al.title || "Untitled")}${al.release_date ? ` <span class="text-muted">(${esc(String(al.release_date).substring(0, 4))})</span>` : ""}</span>
-                <span class="expand-time">${al.tracks_count ? `${esc(al.tracks_count)} tracks` : ""}</span>
+                <span class="expand-time">${al.tracks_count ? esc(_plural(al.tracks_count, "track")) : ""}</span>
                 <span class="expand-action">
                     <button class="btn-ghost" onclick="window.sfOpenDetailModal('album','${escJs(al.id || '')}','${escJs(al.source || source || 'qobuz')}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">View</button>
-                    <button class="btn-ghost" onclick="window.sfDownloadAlbum('${escJs(al.id || '')}','${escJs(al.source || source || 'qobuz')}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">Download Album</button>
+                    <button class="btn-ghost" onclick="window.sfDownloadAlbum('${escJs(al.id || '')}','${escJs(al.source || source || 'qobuz')}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">Download album</button>
+                    ${_optionsBtn(al.title, `window.sfDownloadAlbum('${escJs(al.id || '')}','${escJs(al.source || source || 'qobuz')}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}',options)`)}
                 </span>
             </div>
         `).join("")}</div>`;
     }
 
-    // ── File Manager ────────────────────────────────────────
-    let filesSearchState = {
-        active: false,
-        criteria: { q: "", title: "", artist: "", album: "", year: "" },
-        offset: 0,
-        loading: false,
-        hasMore: false,
+    // ── File lists (Library, Analysis, Convert) ─────────────
+    const folders = {
+        files: { input: "#files-path", list: "#files-list" },
+        analysis: { input: "#analysis-path", list: "#analysis-files" },
+        resample: { input: "#resample-dir", list: "#resample-files" },
     };
+    // A load replaces the object, so a late answer for an older folder is dropped.
+    const fileState = { files: {}, analysis: {}, resample: {} };
 
-    $("#btn-load-files").addEventListener("click", loadFiles);
+    for (const [page, { input, list }] of Object.entries(folders)) {
+        $(input).addEventListener("keydown", (e) => {
+            if (e.key === "Enter") loadFolder(page);
+        });
+        $(list).addEventListener("change", (e) => {
+            if (e.target.classList.contains("file-check-all")) {
+                $$(`${list} .file-check`).forEach((cb) => cb.checked = e.target.checked);
+            }
+            updateSelection(page);
+        });
+    }
+
+    // The download folder opens with its page. A selection is not thrown away.
+    $$(".nav-tab").forEach((tab) => {
+        tab.addEventListener("click", async () => {
+            const page = tab.dataset.page;
+            if (!folders[page] || (getSelectedFiles(page).length && !fileState[page].stale)) return;
+            await fillDownloadDir();
+            loadFolder(page, fileState[page].criteria);
+        });
+    });
+
+    $("#btn-load-files").addEventListener("click", () => loadFolder("files"));
+    $("#btn-load-analysis").addEventListener("click", () => loadFolder("analysis"));
+    $("#btn-load-resample").addEventListener("click", () => loadFolder("resample"));
     $("#btn-search-files").addEventListener("click", searchFiles);
     $("#btn-clear-files-search").addEventListener("click", clearFilesSearch);
+    $("#btn-rename-files").addEventListener("click", openRename);
     $("#btn-preview-rename").addEventListener("click", previewRename);
     $("#btn-rename").addEventListener("click", doRename);
+    $("#btn-close-rename").addEventListener("click", () => closeDialog($("#rename-modal")));
+    $("#btn-close-file").addEventListener("click", () => closeDialog($("#file-modal")));
     $("#btn-delete-files").addEventListener("click", deleteSelectedFiles);
+    $("#btn-analyze-files").addEventListener("click", () => openWith("analysis"));
+    $("#btn-convert-files").addEventListener("click", () => openWith("resample"));
 
-    ["#files-search-q", "#files-search-title", "#files-search-artist", "#files-search-album", "#files-search-year"].forEach((selector) => {
-        const el = $(selector);
-        if (!el) return;
-        el.addEventListener("keydown", (e) => {
+    let _renameTimer = 0;
+    $("#rename-format").addEventListener("input", () => {
+        $("#btn-rename").disabled = true;
+        clearTimeout(_renameTimer);
+        _renameTimer = setTimeout(previewRename, 400);
+    });
+
+    const FILE_SEARCH_FIELDS = { q: "#files-search-q", title: "#files-search-title", artist: "#files-search-artist", album: "#files-search-album", year: "#files-search-year" };
+    Object.values(FILE_SEARCH_FIELDS).forEach((selector) => {
+        $(selector).addEventListener("keydown", (e) => {
             if (e.key === "Enter") searchFiles();
         });
     });
 
-    function getFileSearchCriteria() {
-        return {
-            q: $("#files-search-q")?.value.trim() || "",
-            title: $("#files-search-title")?.value.trim() || "",
-            artist: $("#files-search-artist")?.value.trim() || "",
-            album: $("#files-search-album")?.value.trim() || "",
-            year: $("#files-search-year")?.value.trim() || "",
-        };
+    function searchFiles() {
+        const criteria = {};
+        for (const [key, selector] of Object.entries(FILE_SEARCH_FIELDS)) {
+            const value = $(selector).value.trim();
+            if (value) criteria[key] = value;
+        }
+        loadFolder("files", Object.keys(criteria).length ? criteria : null);
     }
 
-    function hasFileSearchCriteria(criteria) {
-        return !!(criteria.q || criteria.title || criteria.artist || criteria.album || criteria.year);
+    function clearFilesSearch() {
+        Object.values(FILE_SEARCH_FIELDS).forEach((selector) => $(selector).value = "");
+        loadFolder("files");
     }
 
-    function buildFileSearchQuery(path, criteria, offset = 0, limit = 50) {
-        const params = new URLSearchParams({
-            path,
-            offset: String(offset),
-            limit: String(limit),
-        });
-        Object.entries(criteria).forEach(([key, val]) => {
-            if (val) params.set(key, val);
-        });
-        return `/api/files/search?${params.toString()}`;
+    async function loadFolder(page, criteria = null) {
+        const path = $(folders[page].input).value.trim();
+        if (!path) return;
+        _unwatchSentinel(`${page}-sentinel`);
+        fileState[page] = { path, criteria, files: [], offset: 0, hasMore: false, loading: false };
+        $(folders[page].list).innerHTML = '<div class="loading"><div class="spinner"></div><span>Opening folder...</span></div>';
+        updateSelection(page);
+        await loadFolderPage(page);
+    }
+
+    async function loadFolderPage(page) {
+        const state = fileState[page];
+        if (state.loading) return;
+        state.loading = true;
+        const first = !state.offset;
+        try {
+            const params = new URLSearchParams({ path: state.path, offset: String(state.offset), limit: "50", ...state.criteria });
+            const resp = await fetch(`/api/files/${state.criteria ? "search" : "audio"}?${params}`);
+            const data = await resp.json();
+            if (data.error) throw new Error(data.error);
+            const files = data.files || [];
+            if (page === "resample") await addAudioInfo(files);
+            if (fileState[page] !== state) return;
+            state.offset += files.length;
+            state.hasMore = data.has_more;
+            showFiles(page, files, { append: !first });
+        } catch (e) {
+            if (fileState[page] !== state) return;
+            if (first) $(folders[page].list).innerHTML = emptyState("Cannot open this folder", e.message);
+            else toast(e.message, "error");
+        } finally {
+            state.loading = false;
+        }
+    }
+
+    // Sample rate and bit depth are extra: the list shows without them.
+    async function addAudioInfo(files) {
+        if (!files.length) return;
+        try {
+            const resp = await fetch("/api/resample/info", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ paths: files.map((f) => f.path) }),
+            });
+            const byPath = new Map((await resp.json()).map((i) => [i.path, i]));
+            files.forEach((f) => Object.assign(f, byPath.get(f.path)));
+        } catch (e) { /* ignore */ }
+    }
+
+    function showFiles(page, files, { append = false, checked = false } = {}) {
+        const state = fileState[page];
+        const list = $(folders[page].list);
+        const sentinel = `${page}-sentinel`;
+        state.files.push(...files);
+        _unwatchSentinel(sentinel);
+        $(`#${sentinel}`)?.remove();
+        const rows = files.map((f) => renderFileRow(f, page, checked)).join("");
+        if (append) {
+            list.insertAdjacentHTML("beforeend", rows);
+        } else if (files.length) {
+            list.innerHTML = `<div class="file-row file-select-all">
+                <label class="checkbox-label"><input type="checkbox" class="file-check-all"${checked ? " checked" : ""}> Select all</label>
+            </div>${rows}`;
+        } else {
+            list.innerHTML = state.criteria
+                ? emptyState("No files match", "Change the search or select Clear.")
+                : emptyState("No audio files in this folder", "FLAC, Opus, MP3 and M4A files show here.");
+        }
+        if (state.hasMore) {
+            list.insertAdjacentHTML("beforeend", `<div id="${sentinel}" class="load-sentinel">Loading more...</div>`);
+            _watchSentinel(sentinel, () => loadFolderPage(page));
+        }
+        updateSelection(page);
+    }
+
+    function emptyState(title, hint) {
+        return `<div class="empty-state"><p class="empty-title">${esc(title)}</p><p class="hint">${esc(hint)}</p></div>`;
+    }
+
+    function fileFormat(name) {
+        const ext = String(name || "").split(".").pop().toLowerCase();
+        return { flac: "FLAC", opus: "Opus", mp3: "MP3", m4a: "M4A" }[ext] || ext.toUpperCase();
     }
 
     function renderFileMetaSummary(file) {
         const m = file.metadata || {};
-        const parts = [];
-        if (m.artist) parts.push(`Artist: ${esc(m.artist)}`);
-        if (m.title) parts.push(`Title: ${esc(m.title)}`);
-        if (m.album) parts.push(`Album: ${esc(m.album)}`);
-        if (m.year) parts.push(`Year: ${esc(String(m.year))}`);
-        const matched = Array.isArray(file.matched_fields) && file.matched_fields.length
-            ? `<span class="file-match-fields">Matched: ${esc(file.matched_fields.join(", "))}</span>`
-            : "";
-        if (!parts.length && !matched) return "";
-        const line = parts.join(" · ");
-        return `<span class="file-meta-line">${line}${line && matched ? " · " : ""}${matched}</span>`;
+        const parts = [m.artist, m.album].filter(Boolean).map((v) => esc(v));
+        if (Number(file.sample_rate)) parts.push(`${Number(file.sample_rate) / 1000} kHz`);
+        if (Number(file.bits_per_sample)) parts.push(`${Number(file.bits_per_sample)}-bit`);
+        if (Array.isArray(file.matched_fields) && file.matched_fields.length) {
+            parts.push(`<span class="file-match-fields">Matched: ${esc(file.matched_fields.join(", "))}</span>`);
+        }
+        return parts.length ? `<span class="file-meta-line">${parts.join(" · ")}</span>` : "";
     }
 
-    function renderFileRow(file, index) {
+    function renderFileRow(file, page = "files", checked = false) {
+        const title = file.metadata?.title;
+        const details = page === "files"
+            ? `<button type="button" class="icon-btn" title="Details" aria-label="Details of ${esc(file.name)}" onclick="window.sfShowFileMeta('${escJs(file.path)}')"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>`
+            : "";
         return `
             <div class="file-row">
-                <label class="checkbox-label" style="flex-shrink:0">
-                    <input type="checkbox" class="file-check" data-index="${index}" >
+                <label class="checkbox-label file-pick" title="${esc(file.path)}">
+                    <input type="checkbox" class="file-check" value="${esc(file.path)}"${checked ? " checked" : ""}>
+                    <span class="file-name-wrap">
+                        <span class="file-name${title ? "" : " file-full"}">${esc(title || file.name)}</span>
+                        ${renderFileMetaSummary(file)}
+                        ${title ? `<span class="file-base">${esc(file.name)}</span>` : ""}
+                    </span>
                 </label>
-                <span class="file-icon">♪</span>
-                <span class="file-name-wrap">
-                    <span class="file-name" onclick="window.sfShowFileMeta('${escJs(file.path)}')" style="cursor:pointer">${esc(file.name)}</span>
-                    ${renderFileMetaSummary(file)}
-                </span>
-                <span class="file-size">${fmtSize(file.size)}</span>
+                <span class="file-size">${fileFormat(esc(file.name))} · ${fmtSize(file.size)}</span>
+                ${details}
             </div>
         `;
     }
 
-    async function loadFiles() {
-        const path = $("#files-path").value.trim();
-        if (!path) return;
-        try {
-            _unwatchSentinel("files-sentinel");
-            filesSearchState.active = false;
-            filesState = { path, offset: 0, loading: false, hasMore: false };
-            loadedAudioFiles = [];
-            const resp = await fetch(`/api/files/audio?path=${encodeURIComponent(path)}&offset=0&limit=50`);
-            const data = await resp.json();
-            if (data.error) throw new Error(data.error);
-            const files = data.files || [];
-            loadedAudioFiles = files.map((f) => f.path);
-            filesState.offset = files.length;
-            filesState.hasMore = data.has_more;
-            renderFilesList(files);
-            if (filesState.hasMore) _watchSentinel("files-sentinel", loadMoreFiles);
-        } catch (e) {
-            toast(e.message, "error");
+    function getSelectedFiles(page = "files") {
+        return [...$$(`${folders[page].list} .file-check:checked`)].map((cb) => cb.value);
+    }
+
+    function updateSelection(page) {
+        const count = getSelectedFiles(page).length;
+        const all = $(`${folders[page].list} .file-check-all`);
+        if (all) {
+            const total = $$(`${folders[page].list} .file-check`).length;
+            all.checked = count > 0 && count === total;
+            all.indeterminate = count > 0 && count < total;
+        }
+        const text = `${count} selected`;
+        if (page === "files") {
+            $("#files-actions").classList.toggle("hidden", !count);
+            $("#files-selected").textContent = text;
+        } else if (page === "analysis") {
+            $("#analysis-selected").textContent = text;
+            $("#btn-analyze-selected").disabled = !count || $("#btn-analyze-selected").ariaBusy === "true";
+        } else {
+            $("#resample-selected").textContent = text;
+            const format = $("#resample-rate").value || $("#resample-bits").value;
+            $("#btn-resample").disabled = !count || !format || $("#btn-resample").ariaBusy === "true";
+            $("#btn-schedule-resample").disabled = !count || !format;
         }
     }
 
-    async function searchFiles() {
-        const path = $("#files-path").value.trim();
-        if (!path) {
-            toast("Enter a directory path first", "error");
-            return;
-        }
-
-        const criteria = getFileSearchCriteria();
-        if (!hasFileSearchCriteria(criteria)) {
-            toast("Enter at least one search term or metadata filter", "error");
-            return;
-        }
-
-        try {
-            _unwatchSentinel("files-sentinel");
-            loadedAudioFiles = [];
-            filesState.path = path;
-            filesSearchState = {
-                active: true,
-                criteria,
-                offset: 0,
-                loading: false,
-                hasMore: false,
-            };
-
-            const resp = await fetch(buildFileSearchQuery(path, criteria, 0, 50));
-            const data = await resp.json();
-            if (data.error) throw new Error(data.error);
-
-            const files = data.files || [];
-            loadedAudioFiles = files.map((f) => f.path);
-            filesSearchState.offset = files.length;
-            filesSearchState.hasMore = data.has_more;
-            renderFilesList(files);
-            if (filesSearchState.hasMore) _watchSentinel("files-sentinel", loadMoreFileSearch);
-        } catch (e) {
-            toast(e.message, "error");
-        }
+    // Files changed on disk: these pages load again when opened, also with a selection.
+    function markStale(...pages) {
+        pages.forEach((page) => fileState[page].stale = true);
     }
 
-    async function clearFilesSearch() {
-        ["#files-search-q", "#files-search-title", "#files-search-artist", "#files-search-album", "#files-search-year"].forEach((selector) => {
-            const el = $(selector);
-            if (el) el.value = "";
-        });
-        filesSearchState.active = false;
-        if (filesState.path || $("#files-path").value.trim()) {
-            await loadFiles();
-        }
-    }
-
-    async function loadMoreFiles() {
-        if (filesSearchState.active || filesState.loading || !filesState.hasMore) return;
-        filesState.loading = true;
-        const sentinel = $("#files-sentinel");
-        if (sentinel) sentinel.textContent = "Loading more...";
-        try {
-            const resp = await fetch(`/api/files/audio?path=${encodeURIComponent(filesState.path)}&offset=${filesState.offset}&limit=50`);
-            const data = await resp.json();
-            if (data.error) throw new Error(data.error);
-            const files = data.files || [];
-            const startIndex = loadedAudioFiles.length;
-            loadedAudioFiles.push(...files.map((f) => f.path));
-            filesState.offset += files.length;
-            filesState.hasMore = data.has_more;
-            appendFilesList(files, startIndex, loadMoreFiles, filesState.hasMore);
-        } catch (e) {
-            toast(e.message, "error");
-        } finally {
-            filesState.loading = false;
-        }
-    }
-
-    async function loadMoreFileSearch() {
-        if (!filesSearchState.active || filesSearchState.loading || !filesSearchState.hasMore) return;
-        filesSearchState.loading = true;
-        const sentinel = $("#files-sentinel");
-        if (sentinel) sentinel.textContent = "Loading more...";
-        try {
-            const resp = await fetch(buildFileSearchQuery(filesState.path, filesSearchState.criteria, filesSearchState.offset, 50));
-            const data = await resp.json();
-            if (data.error) throw new Error(data.error);
-            const files = data.files || [];
-            const startIndex = loadedAudioFiles.length;
-            loadedAudioFiles.push(...files.map((f) => f.path));
-            filesSearchState.offset += files.length;
-            filesSearchState.hasMore = data.has_more;
-            appendFilesList(files, startIndex, loadMoreFileSearch, filesSearchState.hasMore);
-        } catch (e) {
-            toast(e.message, "error");
-        } finally {
-            filesSearchState.loading = false;
-        }
-    }
-
-    function appendFilesList(files, startIndex, moreCallback, hasMore) {
-        const list = $("#files-list");
-        _unwatchSentinel("files-sentinel");
-        const sentinel = $("#files-sentinel");
-        if (sentinel) sentinel.remove();
-        list.insertAdjacentHTML("beforeend", files.map((f, i) => renderFileRow(f, startIndex + i)).join(""));
-
-        // Add event listeners to newly added checkboxes
-        const newCheckboxes = list.querySelectorAll('.file-check:not([data-listeners="1"])');
-        newCheckboxes.forEach((cb) => {
-            cb.addEventListener("change", updateFileButtonStates);
-            cb.setAttribute("data-listeners", "1");
-        });
-
-        if (hasMore) {
-            list.insertAdjacentHTML("beforeend", '<div id="files-sentinel" class="load-sentinel"></div>');
-            _watchSentinel("files-sentinel", moreCallback);
-        }
-
-        updateFileButtonStates();
-    }
-
-    function renderFilesList(files) {
-        const list = $("#files-list");
-        if (!files.length) {
-            list.innerHTML = '<p class="text-muted">No matching audio files found.</p>';
-            updateFileButtonStates();
-            return;
-        }
-
-        const hasMore = filesSearchState.active ? filesSearchState.hasMore : filesState.hasMore;
-        const moreCallback = filesSearchState.active ? loadMoreFileSearch : loadMoreFiles;
-        list.innerHTML = `<div class="file-row file-select-all">
-                <label class="checkbox-label"><input type="checkbox" id="select-all-files"> <strong>Select All</strong></label>
-            </div>` +
-            files.map((f, i) => renderFileRow(f, i)).join("") +
-            (hasMore ? '<div id="files-sentinel" class="load-sentinel"></div>' : "");
-
-        // Select-all toggle
-        $("#select-all-files").addEventListener("change", (e) => {
-            $$(".file-check").forEach((cb) => cb.checked = e.target.checked);
-            updateFileButtonStates();
-        });
-
-        // Enable rename/delete buttons when files are checked
-        $$(".file-check").forEach((cb) => {
-            cb.addEventListener("change", updateFileButtonStates);
-            cb.setAttribute("data-listeners", "1");
-        });
-
-        if (hasMore) _watchSentinel("files-sentinel", moreCallback);
-        updateFileButtonStates();
-    }
-    
-    function updateFileButtonStates() {
-        const selected = getSelectedFiles();
-        $("#btn-rename").disabled = selected.length === 0;
-        $("#btn-delete-files").disabled = selected.length === 0;
-    }
-
-    function getSelectedFiles() {
-        const checks = $$("#files-list .file-check");
-        const selected = [];
-        checks.forEach((cb) => {
-            if (cb.checked) selected.push(loadedAudioFiles[parseInt(cb.dataset.index)]);
-        });
-        return selected;
+    // Open Analysis or Convert with the files selected in the Library.
+    async function openWith(page) {
+        const selected = new Set(getSelectedFiles());
+        const files = fileState.files.files.filter((f) => selected.has(f.path)).map((f) => ({ ...f }));
+        if (page === "resample") await addAudioInfo(files);
+        _unwatchSentinel(`${page}-sentinel`);
+        $(folders[page].input).value = fileState.files.path;
+        fileState[page] = { path: fileState.files.path, criteria: null, files: [], offset: 0, hasMore: false, loading: false };
+        showFiles(page, files, { checked: true });
+        $(`.nav-tab[data-page="${page}"]`).click();
     }
 
     window.sfShowFileMeta = async function (path) {
@@ -1381,25 +1138,25 @@
             });
             const data = await resp.json();
             if (data.error) throw new Error(data.error);
-            const detail = $("#file-detail");
-            detail.classList.remove("hidden");
-            detail.innerHTML = `
-                <h3>${esc(data.title || 'Unknown')}</h3>
-                <div class="meta-grid">
-                    <div><strong>Artist:</strong> ${esc(data.artist)}</div>
-                    <div><strong>Album:</strong> ${esc(data.album)}</div>
-                    <div><strong>Track:</strong> ${esc(data.track_number || '-')}</div>
-                    <div><strong>Disc:</strong> ${esc(data.disc_number || '-')}</div>
-                    <div><strong>Year:</strong> ${esc(data.year || '-')}</div>
-                </div>`;
+            const rows = [["Title", data.title], ["Artist", data.artist], ["Album", data.album], ["Track", data.track_number],
+                ["Disc", data.disc_number], ["Year", data.year], ["File", path]];
+            $("#file-detail").innerHTML = `<dl class="file-facts">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v || "-")}</dd>`).join("")}</dl>`;
+            openDialog($("#file-modal"));
         } catch (e) {
             toast(e.message, "error");
         }
     };
 
+    function openRename() {
+        $("#rename-preview").innerHTML = "";
+        $("#btn-rename").disabled = true;
+        openDialog($("#rename-modal"));
+        previewRename();
+    }
+
     async function previewRename() {
         const selected = getSelectedFiles();
-        if (!selected.length) { toast("Select files first", "error"); return; }
+        if (!selected.length) return;
         const fmt = $("#rename-format").value.trim();
         try {
             const resp = await fetch("/api/files/rename/preview", {
@@ -1409,12 +1166,11 @@
             });
             const data = await resp.json();
             if (data.error) throw new Error(data.error);
-            const el = $("#rename-preview");
-            el.classList.remove("hidden");
-            el.innerHTML = '<table class="rename-table"><thead><tr><th>Current</th><th>New Name</th></tr></thead><tbody>' +
-                data.map((p) => `<tr><td>${esc(p.old_name)}</td><td>${p.error ? '<span class="text-danger">' + esc(p.error) + '</span>' : esc(p.new_name)}</td></tr>`).join('') +
-                '</tbody></table>';
-            $("#btn-rename").disabled = false;
+            if (fmt !== $("#rename-format").value.trim()) return;
+            $("#rename-preview").innerHTML = '<table class="rename-table"><thead><tr><th>Current name</th><th>New name</th></tr></thead><tbody>' +
+                data.map((p) => `<tr><td>${esc(p.old_name)}</td><td>${p.error ? '<span class="text-danger">' + esc(p.error) + '</span>' : esc(p.new_name)}</td></tr>`).join("") +
+                "</tbody></table>";
+            $("#btn-rename").disabled = !data.some((p) => !p.error);
         } catch (e) {
             toast(e.message, "error");
         }
@@ -1424,6 +1180,7 @@
         const selected = getSelectedFiles();
         if (!selected.length) return;
         const fmt = $("#rename-format").value.trim();
+        $("#btn-rename").disabled = true;
         try {
             const resp = await fetch("/api/files/rename", {
                 method: "POST",
@@ -1433,27 +1190,28 @@
             const data = await resp.json();
             if (data.error) throw new Error(data.error);
             const success = data.filter((r) => r.success).length;
-            const errors = data.filter((r) => r.error).length;
-            toast(
-                `Renamed ${success}/${data.length} files${errors ? `; ${errors} operation(s) reported errors` : ""}`,
-                errors ? "error" : "success"
-            );
-            $("#file-detail").classList.add("hidden");
-            $("#file-detail").innerHTML = "";
-            loadFiles(); // refresh
+            const failed = data.find((r) => r.error);
+            closeDialog($("#rename-modal"));
+            toast(`Renamed ${success} of ${data.length} files${failed ? `. ${failed.error}` : ""}`, failed ? "error" : "success");
+            reloadChangedFiles();
         } catch (e) {
             toast(e.message, "error");
         }
     }
 
+    // The reload hides the button that had the focus, so the list takes it.
+    function reloadChangedFiles() {
+        markStale("analysis", "resample");
+        loadFolder("files", fileState.files.criteria);
+        $("#files-list").focus({ preventScroll: true });
+    }
+
     async function deleteSelectedFiles() {
         const selected = getSelectedFiles();
-        if (!selected.length) { toast("Select files first", "error"); return; }
-        
-        // Confirmation dialog
         const count = selected.length;
-        const msg = `Delete ${count} file${count > 1 ? 's' : ''}? This cannot be undone.`;
-        if (!confirm(msg)) return;
+        if (!count) return;
+        const noun = `${count} file${count > 1 ? "s" : ""}`;
+        if (!await confirmAction({ title: `Delete ${noun}?`, text: `This removes ${count > 1 ? "them" : "it"} from the disk. You cannot undo it.`, action: `Delete ${noun}` })) return;
 
         try {
             const resp = await fetch("/api/files/delete", {
@@ -1464,122 +1222,23 @@
             const data = await resp.json();
             if (data.error) throw new Error(data.error);
             const success = data.filter((r) => r.success).length;
-            toast(`Deleted ${success}/${data.length} files`, "success");
-            loadFiles(); // refresh
+            toast(`Deleted ${success} of ${data.length} files`, success === data.length ? "success" : "error");
+            reloadChangedFiles();
         } catch (e) {
             toast(e.message, "error");
         }
     }
 
     // ── Analysis ────────────────────────────────────────────
-    let analysisFiles = [];
-    $("#btn-load-analysis").addEventListener("click", loadAnalysisFiles);
     $("#btn-analyze-selected").addEventListener("click", analyzeSelectedFiles);
 
-    async function loadAnalysisFiles() {
-        const path = $("#analysis-path").value.trim();
-        if (!path) return;
-        try {
-            _unwatchSentinel('analysis-sentinel');
-            analysisState = { path, offset: 0, loading: false, hasMore: false };
-            analysisFiles = [];
-            const resp = await fetch(`/api/files/audio?path=${encodeURIComponent(path)}&offset=0&limit=50`);
-            const data = await resp.json();
-            if (data.error) throw new Error(data.error);
-            const files = data.files || [];
-            analysisFiles = files.map((f) => f.path);
-            analysisState.offset = files.length;
-            analysisState.hasMore = data.has_more;
-            renderAnalysisFiles(files);
-            if (analysisState.hasMore) _watchSentinel('analysis-sentinel', loadMoreAnalysisFiles);
-        } catch (e) {
-            toast(e.message, "error");
-        }
-    }
-
-    async function loadMoreAnalysisFiles() {
-        if (analysisState.loading || !analysisState.hasMore) return;
-        analysisState.loading = true;
-        const sentinel = $('#analysis-sentinel');
-        if (sentinel) sentinel.textContent = 'Loading more\u2026';
-        try {
-            const resp = await fetch(`/api/files/audio?path=${encodeURIComponent(analysisState.path)}&offset=${analysisState.offset}&limit=50`);
-            const data = await resp.json();
-            if (data.error) throw new Error(data.error);
-            const files = data.files || [];
-            const startIndex = analysisFiles.length;
-            analysisFiles.push(...files.map((f) => f.path));
-            analysisState.offset += files.length;
-            analysisState.hasMore = data.has_more;
-            appendAnalysisFiles(files, startIndex);
-        } catch (e) {
-            toast(e.message, "error");
-        } finally {
-            analysisState.loading = false;
-        }
-    }
-
-    function appendAnalysisFiles(files, startIndex) {
-        const list = $("#analysis-files");
-        _unwatchSentinel('analysis-sentinel');
-        const sentinel = $('#analysis-sentinel');
-        if (sentinel) sentinel.remove();
-        list.insertAdjacentHTML('beforeend', files.map((f, i) => `
-            <div class="file-row">
-                <label class="checkbox-label" style="flex-shrink:0">
-                    <input type="checkbox" class="analysis-check" data-index="${startIndex + i}" >
-                </label>
-                <span class="file-icon">♪</span>
-                <span class="file-name">${esc(f.name)}</span>
-                <span class="file-size">${fmtSize(f.size)}</span>
-            </div>
-        `).join(''));
-        if (analysisState.hasMore) {
-            list.insertAdjacentHTML('beforeend', '<div id="analysis-sentinel" class="load-sentinel"></div>');
-            _watchSentinel('analysis-sentinel', loadMoreAnalysisFiles);
-        }
-    }
-
-    function renderAnalysisFiles(files) {
-        const list = $("#analysis-files");
-        if (!files.length) {
-            list.innerHTML = '<p class="text-muted">No audio files found.</p>';
-            return;
-        }
-        list.innerHTML = `<div class="file-row file-select-all">
-                <label class="checkbox-label"><input type="checkbox" id="select-all-analysis"> <strong>Select All</strong></label>
-            </div>` +
-            files.map((f, i) => `
-            <div class="file-row">
-                <label class="checkbox-label" style="flex-shrink:0">
-                    <input type="checkbox" class="analysis-check" data-index="${i}">
-                </label>
-                <span class="file-icon">♪</span>
-                <span class="file-name">${esc(f.name)}</span>
-                <span class="file-size">${fmtSize(f.size)}</span>
-            </div>
-        `).join("") + (analysisState.hasMore ? '<div id="analysis-sentinel" class="load-sentinel"></div>' : '');
-
-        $("#select-all-analysis").addEventListener("change", (e) => {
-            $$(".analysis-check").forEach((cb) => cb.checked = e.target.checked);
-        });
-
-        $("#btn-analyze-selected").disabled = false;
-    }
-
-    function getSelectedAnalysisFiles() {
-        const checks = $$("#analysis-files .analysis-check");
-        const selected = [];
-        checks.forEach((cb) => {
-            if (cb.checked) selected.push(analysisFiles[parseInt(cb.dataset.index)]);
-        });
-        return selected;
-    }
-
     async function analyzeSelectedFiles() {
-        const selected = getSelectedAnalysisFiles();
-        if (!selected.length) { toast("Select files first", "error"); return; }
-        toast("Analyzing files...", "");
+        const selected = getSelectedFiles("analysis");
+        if (!selected.length) return;
+        const button = $("#btn-analyze-selected");
+        button.disabled = true;
+        button.ariaBusy = "true";
+        button.textContent = "Analyzing...";
         try {
             const resp = await fetch("/api/analysis/batch", {
                 method: "POST",
@@ -1587,176 +1246,130 @@
                 body: JSON.stringify({ paths: selected }),
             });
             const results = await resp.json();
+            if (results.error) throw new Error(results.error);
             renderAnalysisResults(results);
-            toast(`Analyzed ${results.length} files`, "success");
-        } catch (e) {
-            toast(e.message, "error");
-        }
-    }
-
-    function renderAnalysisResults(results) {
-        const el = $("#analysis-results");
-        el.classList.remove("hidden");
-        el.innerHTML = `<table class="rename-table"><thead><tr><th>File</th><th>Codec</th><th>Sample Rate</th><th>Bit Depth</th><th>Channels</th><th>Duration</th><th>Size</th></tr></thead><tbody>` +
-            results.map((r) => {
-                if (r.error) {
-                    return `<tr><td>${esc(r.file_path)}</td><td colspan="6" class="text-danger">${esc(r.error)}</td></tr>`;
-                }
-                return `<tr>
-                    <td>${esc(r.file_name)}</td>
-                    <td>${esc(r.codec || '-')}</td>
-                    <td>${r.sample_rate ? esc(r.sample_rate) + ' Hz' : '-'}</td>
-                    <td>${esc(r.bit_depth || '-')}</td>
-                    <td>${esc(r.channels || '-')}</td>
-                    <td>${r.duration ? esc(r.duration) + 's' : '-'}</td>
-                    <td>${fmtSize(r.file_size)}</td>
-                </tr>`;
-            }).join("") +
-            `</tbody></table>`;
-    }
-
-    // ── Resample ────────────────────────────────────────────
-    $("#btn-load-resample").addEventListener("click", loadResampleFiles);
-    $("#btn-resample").addEventListener("click", doResample);
-    $("#btn-schedule-resample").addEventListener("click", scheduleResample);
-
-    async function loadResampleFiles() {
-        const dir = $("#resample-dir").value.trim();
-        if (!dir) return;
-        try {
-            _unwatchSentinel('resample-sentinel');
-            resampleState = { path: dir, offset: 0, loading: false, hasMore: false };
-            resampleFiles = [];
-            const resp = await fetch(`/api/files/audio?path=${encodeURIComponent(dir)}&offset=0&limit=50`);
-            const data = await resp.json();
-            if (data.error) throw new Error(data.error);
-            const files = data.files || [];
-            resampleFiles = files.map((f) => f.path);
-            resampleState.offset = files.length;
-            resampleState.hasMore = data.has_more;
-            // Get info for first page
-            const infoResp = await fetch("/api/resample/info", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ paths: resampleFiles }),
-            });
-            const info = await infoResp.json();
-            const el = $("#resample-files");
-            el.innerHTML = info.map((f) => `
-                <div class="file-row">
-                    <span class="file-icon">♪</span>
-                    <span class="file-name">${esc(f.path.split('/').pop())}</span>
-                    <span class="file-size">${f.sample_rate ? esc(f.sample_rate) + 'Hz' : '-'} / ${f.bits_per_sample ? esc(f.bits_per_sample) + 'bit' : '-'}</span>
-                </div>
-            `).join("") + (resampleState.hasMore ? '<div id="resample-sentinel" class="load-sentinel"></div>' : '');
-            $("#btn-resample").disabled = false;
-            $("#btn-schedule-resample").disabled = false;
-            if (resampleState.hasMore) _watchSentinel('resample-sentinel', loadMoreResampleFiles);
-        } catch (e) {
-            toast(e.message, "error");
-        }
-    }
-
-    async function loadMoreResampleFiles() {
-        if (resampleState.loading || !resampleState.hasMore) return;
-        resampleState.loading = true;
-        const sentinel = $('#resample-sentinel');
-        if (sentinel) sentinel.textContent = 'Loading more\u2026';
-        try {
-            const resp = await fetch(`/api/files/audio?path=${encodeURIComponent(resampleState.path)}&offset=${resampleState.offset}&limit=50`);
-            const data = await resp.json();
-            if (data.error) throw new Error(data.error);
-            const files = data.files || [];
-            const newPaths = files.map((f) => f.path);
-            resampleFiles.push(...newPaths);
-            resampleState.offset += files.length;
-            resampleState.hasMore = data.has_more;
-            const infoResp = await fetch("/api/resample/info", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ paths: newPaths }),
-            });
-            const info = await infoResp.json();
-            const el = $("#resample-files");
-            _unwatchSentinel('resample-sentinel');
-            const sentinel2 = $('#resample-sentinel');
-            if (sentinel2) sentinel2.remove();
-            el.insertAdjacentHTML('beforeend', info.map((f) => `
-                <div class="file-row">
-                    <span class="file-icon">♪</span>
-                    <span class="file-name">${esc(f.path.split('/').pop())}</span>
-                    <span class="file-size">${f.sample_rate ? esc(f.sample_rate) + 'Hz' : '-'} / ${f.bits_per_sample ? esc(f.bits_per_sample) + 'bit' : '-'}</span>
-                </div>
-            `).join(''));
-            if (resampleState.hasMore) {
-                el.insertAdjacentHTML('beforeend', '<div id="resample-sentinel" class="load-sentinel"></div>');
-                _watchSentinel('resample-sentinel', loadMoreResampleFiles);
-            }
+            $("#analysis-results").scrollIntoView({ block: "nearest" });
         } catch (e) {
             toast(e.message, "error");
         } finally {
-            resampleState.loading = false;
+            button.textContent = "Analyze";
+            button.ariaBusy = "false";
+            updateSelection("analysis");
         }
     }
 
+    // Each cell carries its column name: on the phone a row becomes a card.
+    function resultTable(columns, rows) {
+        return `<table class="rename-table result-table"><thead><tr>${columns.map((c) => `<th>${c}</th>`).join("")}</tr></thead><tbody>` +
+            rows.map((cells) => `<tr>${cells.map((cell, i) => {
+                // A short row is a file with its error in place of the values.
+                const error = cells.length < columns.length && i;
+                return `<td data-label="${error ? "Error" : columns[i]}"${error ? ` colspan="${columns.length - i}"` : ""}><span>${cell}</span></td>`;
+            }).join("")}</tr>`).join("") +
+            "</tbody></table>";
+    }
+
+    function renderAnalysisResults(results) {
+        const channels = (n) => ({ 1: "Mono", 2: "Stereo" }[n] || esc(n || "-"));
+        $("#analysis-results").innerHTML = '<h3 class="section-title">Results</h3>' + resultTable(
+            ["File", "Codec", "Sample rate", "Bit depth", "Channels", "Duration", "Size"],
+            results.map((r) => r.error
+                ? [esc(String(r.file_path || "").split("/").pop()), `<span class="text-danger">${esc(r.error)}</span>`]
+                : [
+                    esc(r.file_name),
+                    r.codec ? esc(fileFormat(r.codec)) : "-",
+                    Number(r.sample_rate) ? `${Number(r.sample_rate) / 1000} kHz` : "-",
+                    Number(r.bits_per_sample) ? `${Number(r.bits_per_sample)}-bit` : "-",
+                    channels(r.channels),
+                    fmtDuration(jsNum(r.duration) * 1000) || "-",
+                    fmtSize(jsNum(r.file_size)),
+                ]));
+    }
+
+    // ── Resample ────────────────────────────────────────────
+    $("#btn-resample").addEventListener("click", doResample);
+    $("#btn-schedule-resample").addEventListener("click", scheduleResample);
+    $("#resample-rate").addEventListener("change", () => updateSelection("resample"));
+    $("#resample-bits").addEventListener("change", () => updateSelection("resample"));
+
     async function doResample() {
-        if (!resampleFiles.length) return;
+        const selected = getSelectedFiles("resample");
         const rate = $("#resample-rate").value;
         const bits = $("#resample-bits").value;
         const deleteOriginal = $("#resample-delete-original").checked;
-        if (!rate && !bits) { toast("Select sample rate or bit depth", "error"); return; }
-        toast("Resampling started...", "");
+        if (!selected.length || (!rate && !bits)) return;
+        const noun = `${selected.length} file${selected.length > 1 ? "s" : ""}`;
+        if (deleteOriginal && !await confirmAction({
+            title: "Delete the originals?",
+            text: `${noun} will be converted. Each original is deleted after its conversion succeeds. You cannot undo this.`,
+            action: "Convert and delete",
+        })) return;
+        const button = $("#btn-resample");
+        button.disabled = true;
+        button.ariaBusy = "true";
+        button.textContent = "Converting...";
         try {
             const resp = await fetch("/api/resample", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ files: resampleFiles, sample_rate: rate, bit_depth: bits, delete_original: deleteOriginal }),
+                body: JSON.stringify({ files: selected, sample_rate: rate, bit_depth: bits, delete_original: deleteOriginal }),
             });
             const data = await resp.json();
             if (data.error) throw new Error(data.error);
-            const success = data.filter((r) => r.success).length;
-            const skipped = data.filter((r) => r.skipped).length;
-            const deleted = data.filter((r) => r.original_deleted).length;
-            const el = $("#resample-result");
-            el.classList.remove("hidden");
-            let msg = `<p class="text-muted">Resampled ${success}/${data.length} files successfully.`;
-            if (skipped > 0) msg += ` Skipped ${skipped} file${skipped > 1 ? 's' : ''} (already resampled/target format).`;
-            if (deleteOriginal && deleted > 0) msg += ` Deleted ${deleted} original files.`;
-            msg += '</p>';
-            el.innerHTML = msg;
-            toast(`Resampled ${success}/${data.length} files${skipped > 0 ? `, skipped ${skipped}` : ''}${deleteOriginal && deleted > 0 ? ` and deleted ${deleted} originals` : ''}`, "success");
+            renderResampleResults(data);
+            if (data.some((r) => r.original_deleted)) {
+                markStale("files", "analysis");
+                await loadFolder("resample");
+            }
         } catch (e) {
             toast(e.message, "error");
+        } finally {
+            button.textContent = "Convert";
+            button.ariaBusy = "false";
+            updateSelection("resample");
         }
     }
 
+    function renderResampleResults(results) {
+        const skipped = {
+            already_in_resampled_folder: "It is already in the folder for this format",
+            output_already_exists: "The converted file already exists",
+            already_target_format: "It already has this format",
+        };
+        const outcome = (r) => {
+            if (r.success) {
+                return `<span class="badge badge-success">Converted</span>${r.original_deleted ? " Original deleted" : ""}`
+                    + (r.delete_error ? ` <span class="text-danger">Original not deleted: ${esc(r.delete_error)}</span>` : "");
+            }
+            if (r.skipped) return `<span class="badge badge-warning">Skipped</span> ${esc(skipped[r.skip_reason] || r.skip_reason)}`;
+            return `<span class="badge badge-danger">Failed</span> ${esc(r.error)}`;
+        };
+        const done = results.filter((r) => r.success).length;
+        const el = $("#resample-result");
+        el.classList.remove("hidden");
+        el.innerHTML = `<h3 class="section-title">Converted ${done} of ${results.length} files</h3>` + resultTable(
+            ["File", "Result"],
+            results.map((r) => [esc(String(r.input_file || "").split("/").pop()), outcome(r)]));
+    }
+
     async function scheduleResample() {
-        if (!resampleFiles.length) {
-            toast("Load files first", "error");
-            return;
-        }
+        const selected = getSelectedFiles("resample");
         const rate = $("#resample-rate").value;
         const bits = $("#resample-bits").value;
         const runAt = $("#resample-schedule-at").value;
-        const name = $("#resample-schedule-name").value.trim() || "Scheduled Remux";
-        if (!rate && !bits) { toast("Select sample rate or bit depth", "error"); return; }
-        if (!runAt) { toast("Choose a schedule time", "error"); return; }
+        const name = $("#resample-schedule-name").value.trim() || "Scheduled conversion";
+        if (!selected.length || (!rate && !bits)) return;
+        if (!runAt) { toast("Choose a start time", "error"); return; }
 
         try {
             const resp = await fetch("/api/resample/schedule", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    files: resampleFiles,
-                    sample_rate: rate,
-                    bit_depth: bits,
-                    run_at: runAt,
-                    name,
-                }),
+                body: JSON.stringify({ files: selected, sample_rate: rate, bit_depth: bits, run_at: runAt, name }),
             });
             const data = await resp.json();
-            if (data.error) throw new Error(data.error);
-            toast("Scheduled remux created", "success");
+            if (data.error) throw new Error(data.error === "run_at must be in the future" ? "The start time must be in the future" : data.error);
+            toast("Conversion scheduled", "success");
             $("#resample-schedule-name").value = "";
             await refreshResampleSchedules();
         } catch (e) {
@@ -1779,19 +1392,21 @@
         const el = $("#resample-schedules");
         if (!el) return;
         if (!scheduledResampleJobs.length) {
-            el.innerHTML = '<p class="text-muted">No scheduled remux jobs.</p>';
+            el.innerHTML = '<p class="hint">No scheduled conversions.</p>';
             return;
         }
+        const states = { scheduled: "Scheduled", queued: "Starting", running: "Running", completed: "Done", failed: "Failed" };
         el.innerHTML = scheduledResampleJobs.map((j) => {
             const when = j.run_at ? new Date(j.run_at * 1000).toLocaleString() : "-";
+            const count = jsNum((j.files || []).length);
             return `<div class="schedule-row">
                 <div class="schedule-main">
-                    <div class="track-title">${esc(j.name || "Scheduled Remux")}</div>
-                    <div class="track-meta"><span>${esc(j.status || "scheduled")}</span> <span>${esc(when)}</span> <span>${jsNum((j.files || []).length)} files</span></div>
+                    <div class="track-title">${esc(j.name || "Scheduled conversion")}</div>
+                    <div class="track-meta"><span>${esc(states[j.status] || j.status || "Scheduled")}</span> <span>${esc(when)}</span> <span>${count} file${count === 1 ? "" : "s"}</span></div>
                     ${j.error ? `<div class="text-danger">${esc(j.error)}</div>` : ""}
                 </div>
                 <div class="track-actions">
-                    ${j.status === "running" ? "" : `<button class="btn-ghost" onclick="window.sfDeleteScheduledResample('${escJs(j.id)}')">Delete</button>`}
+                    ${j.status === "running" ? "" : `<button class="btn-ghost" aria-label="Delete ${esc(j.name || "scheduled conversion")}" onclick="window.sfDeleteScheduledResample('${escJs(j.id)}')">Delete</button>`}
                 </div>
             </div>`;
         }).join("");
@@ -1810,11 +1425,23 @@
     };
 
     // ── History ─────────────────────────────────────────────
-    $("#btn-clear-history").addEventListener("click", async () => {
-        await fetch("/api/history/downloads/clear", { method: "POST" });
-        await fetch("/api/history/operations/clear", { method: "POST" });
+    $("#btn-clear-history").addEventListener("click", clearHistory);
+
+    async function clearHistory() {
+        if (!await confirmAction({ title: "Clear history?", text: "Your files stay on the disk.", action: "Clear history" })) return;
+        try {
+            await fetch("/api/history/downloads/clear", { method: "POST" });
+            await fetch("/api/history/operations/clear", { method: "POST" });
+        } catch (e) {
+            toast(e.message, "error");
+        }
         loadHistory();
-    });
+    }
+
+    // The stored quality is the setting, not the file, so no bit depth.
+    function historyFormat(item) {
+        return fileFormat(item.format || item.path);
+    }
 
     async function loadHistory() {
         try {
@@ -1831,43 +1458,108 @@
             ].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 
             const el = $("#history-list");
+            $("#btn-clear-history").disabled = !allItems.length;
             if (!allItems.length) {
-                el.innerHTML = '<p class="text-muted">No history yet.</p>';
+                el.innerHTML = emptyState("No history yet", "Downloads and file changes show here.");
                 return;
             }
+            const names = { analyze: "Analyzed", resample: "Converted", resample_scheduled: "Converted on schedule", rename: "Renamed", delete: "Deleted" };
+            const date = (h) => h.timestamp ? `<span>${esc(new Date(h.timestamp * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</span>` : "";
             el.innerHTML = allItems.map((h) => {
                 if (h._type === "operation") {
-                    const files = JSON.parse(h.files || "[]");
+                    const count = JSON.parse(h.files || "[]").length;
                     return `<div class="track-row">
                         <div class="track-info">
-                            <div class="track-title">${esc(h.operation)}</div>
-                            <div class="track-artist">${esc(files.length)} file${files.length !== 1 ? 's' : ''}</div>
-                            ${h.details ? `<div class="track-meta">${esc(h.details)}</div>` : ''}
+                            <div class="track-title">${esc(names[h.operation] || h.operation)} ${esc(String(count))} file${count !== 1 ? "s" : ""}</div>
+                            <div class="track-meta">${date(h)}${h.details ? `<span>${esc(h.details)}</span>` : ""}</div>
                         </div>
-                        <span class="track-duration">${esc(h.operation)}</span>
                     </div>`;
                 }
                 return `<div class="track-row">
                     <img class="track-cover" src="${esc(h.cover_url || '')}" alt=""
                          onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2248%22 height=%2248%22><rect fill=%22%23262626%22 width=%2248%22 height=%2248%22/></svg>'">
                     <div class="track-info">
-                        <div class="track-title">${esc(h.title || h.url || 'Unknown')}</div>
-                        <div class="track-artist">${esc(h.artist)}${h.source ? ' · via ' + esc(h.source) : ''}</div>
-                        ${h.path ? `<div class="track-meta">${esc(h.path)}</div>` : ''}
+                        <div class="track-title">${esc(h.title || h.url || "Unknown")}</div>
+                        <div class="track-artist">${esc(h.artist)}</div>
+                        <div class="track-meta">${date(h)}<span>${esc(historyFormat(h))}</span>${h.source ? `<span>from ${esc(h.source)}</span>` : ""}${h.path ? `<span title="${esc(h.path)}">${esc(String(h.path).split("/").pop())}</span>` : ""}</div>
                     </div>
-                    <span class="track-duration">${esc(h.quality)} ${esc(h.format)}</span>
                 </div>`;
             }).join("");
         } catch (e) { /* ignore */ }
     }
 
+    // ── Start page ──────────────────────────────────────────
+    // The history is newest first. The page shows each album one time.
+    function renderRecent(downloads) {
+        const groups = [];
+        for (const item of downloads) {
+            const { album, title, cover_url: cover } = item;
+            const artist = item.artist || "";
+            if (!album && !title) continue;
+            // The tracks of one album can have different guest artists. Then the cover is the same.
+            const group = groups.find((g) => (album ? g.album === album : !g.album && g.title === title)
+                && (g.artists.includes(artist) || (cover && g.cover === cover)));
+            if (group) group.artists.push(artist);
+            else groups.push({ album, title, cover, artists: [artist] });
+        }
+        $("#empty-hint").classList.toggle("hidden", groups.length > 0);
+        $("#recent").classList.toggle("hidden", !groups.length);
+        $("#recent-list").innerHTML = groups.slice(0, 12).map(({ album, title, cover, artists }) => {
+            const name = album || title;
+            const known = artists.filter(Boolean);
+            const main = known.reduce((a, b) => (b.length < a.length ? b : a), known[0] || "");
+            const various = !known.every((a) => a.includes(main));
+            const artist = various ? "Various artists" : main;
+            const label = `Show ${name}${artist ? ` by ${artist}` : ""} in the Library`;
+            return `<button type="button" class="recent-item" aria-label="${esc(label)}" onclick="window.sfShowInLibrary('${escJs(various ? "" : main)}','${escJs(album)}','${escJs(title)}')">
+                ${coverImg(cover)}
+                <span class="recent-name">${esc(name)}</span>
+                <span class="recent-artist">${esc(artist)}</span>
+            </button>`;
+        }).join("");
+    }
+
+    async function loadRecent() {
+        let downloads = [];
+        try {
+            const data = await (await fetch("/api/history/downloads")).json();
+            if (Array.isArray(data)) downloads = data;
+        } catch (e) { /* the hint shows */ }
+        renderRecent(downloads);
+    }
+
+    const openLibrary = () => {
+        $('.nav-tab[data-page="files"]').click();
+        window.scrollTo(0, 0);
+        $("#files-list").focus();
+    };
+    // "stale" loads the list again, also over a selection.
+    function setLibraryFilters(criteria) {
+        for (const [key, selector] of Object.entries(FILE_SEARCH_FIELDS)) $(selector).value = criteria[key] || "";
+        const used = Object.entries(criteria).filter(([, value]) => value);
+        fileState.files = { criteria: used.length ? Object.fromEntries(used) : null, stale: true };
+    }
+    $("#btn-open-library").addEventListener("click", () => {
+        if (fileState.files.criteria) setLibraryFilters({});
+        openLibrary();
+    });
+    $('.nav-tab[data-page="search"]').addEventListener("click", () => {
+        if (!empty.classList.contains("hidden")) loadRecent();
+    });
+
+    window.sfShowInLibrary = function (artist, album, title) {
+        setLibraryFilters(album ? { artist, album } : { artist, title });
+        $("#files-search-album").closest("details").open = true; // the filled fields must be in view
+        $("#files-path").value = ""; // the download folder
+        openLibrary();
+    };
+
     // ── Queue Modal ─────────────────────────────────────────
     $("#btn-queue").addEventListener("click", async () => {
-        queueModal.classList.remove("hidden");
+        openDialog(queueModal);
         await refreshQueue();
     });
-    $("#btn-close-queue").addEventListener("click", () => queueModal.classList.add("hidden"));
-    queueModal.querySelector(".modal-overlay").addEventListener("click", () => queueModal.classList.add("hidden"));
+    $("#btn-close-queue").addEventListener("click", () => closeDialog(queueModal));
 
     $("#btn-clear-queue").addEventListener("click", async () => {
         await fetch("/api/queue/clear", { method: "POST" });
@@ -1911,68 +1603,109 @@
         const list = $("#provider-health-list");
         if (!panel || !list) return;
 
-        const cooledDown = (providers || []).filter((provider) => provider.status === "cooldown");
-        if (!cooledDown.length) {
-            panel.classList.add("hidden");
-            list.innerHTML = "";
-            return;
-        }
-
-        panel.classList.remove("hidden");
-        list.innerHTML = cooledDown.map((provider) => {
-            const retry = formatRetryAfter(provider.retry_after_seconds || 0);
-            const detail = provider.last_error ? `<span class="provider-pill-detail">${esc(provider.last_error)}</span>` : "";
-            return `
-                <div class="provider-pill" title="${esc(provider.last_error || '')}">
-                    <span>${esc(provider.name)} cooling down${retry ? `, retry in ${retry}` : ""}</span>
-                    ${detail}
-                </div>
-            `;
-        }).join("");
+        const paused = (providers || []).filter((provider) => provider.status === "cooldown");
+        panel.classList.toggle("hidden", !paused.length);
+        list.innerHTML = paused.length ? "Paused: " + paused.map((provider) =>
+            `<span title="${esc(provider.last_error || "")}">${esc(provider.name)} for ${formatRetryAfter(provider.retry_after_seconds || 0)}</span>`
+        ).join(", ") : "";
     }
 
     function formatRetryAfter(totalSeconds) {
-        if (!totalSeconds) return "";
-        if (totalSeconds < 60) return `${totalSeconds}s`;
-        const minutes = Math.ceil(totalSeconds / 60);
-        return `${minutes}m`;
+        if (totalSeconds < 60) return `${jsNum(totalSeconds)} s`;
+        return `${jsNum(Math.ceil(totalSeconds / 60))} min`;
+    }
+
+    // Order in the list: 0 active, 1 waiting, 2 failed, 3 finished.
+    function queueGroup(t) {
+        return { queued: 1, failed: 2, completed: 3, cancelled: 3 }[t.status] || 0;
     }
 
     function renderQueue() {
         const list = $("#queue-list");
+        const counts = [0, 0, 0, 0];
+        queueData.forEach((t) => counts[queueGroup(t)]++);
+        $("#queue-summary").textContent = ["active", "waiting", "failed", "finished"]
+            .map((word, i) => counts[i] ? `${counts[i]} ${word}` : "").filter(Boolean).join(", ");
+        // A failed download with a planned retry can still be stopped, and stays on "Clear finished".
+        $("#btn-stop-all-queue").disabled = !queueData.some((t) => queueGroup(t) < 2 || t.retry_at);
+        $("#btn-clear-queue").disabled = !queueData.some((t) => queueGroup(t) >= 2 && !t.retry_at);
         if (!queueData.length) {
             list.innerHTML = '<p class="empty-queue">No downloads yet</p>';
             return;
         }
-        const stoppable = ["queued", "resolving", "downloading", "converting", "resampling", "embedding"];
-        list.innerHTML = queueData.map((t) => `
-            <div class="queue-item status-${esc(t.status)}">
+        patchQueue(list, [...queueData].sort((a, b) => queueGroup(a) - queueGroup(b)).map(queueRow).join(""));
+    }
+
+    function queueRow(t) {
+        const title = esc(t.title || t.url || t.isrc);
+        // The server joins one reason for each source with "; ".
+        const reasons = t.error && ["failed", "downloading"].includes(t.status) ? String(t.error).split("; ") : [];
+        // A completed download can carry a note, for example a failed MP3 conversion with the ffmpeg text.
+        const note = t.status === "completed" && t.error ? String(t.error) : "";
+        const short = note.replace(/\s+/g, " ");
+        const button = (action, label, extra, icon) =>
+            `<button type="button" class="btn-stop-task${extra}" title="${label}" aria-label="${label}: ${title}" onclick="window.${action}('${escJs(t.id)}')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></button>`;
+        return `
+            <div class="queue-item status-${esc(t.status)}" data-id="${esc(t.id)}">
                 <img class="queue-cover" src="${esc(t.cover_url || '')}" alt=""
                      onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2240%22 height=%2240%22><rect fill=%22%23262626%22 width=%2240%22 height=%2240%22/></svg>'">
                 <div class="queue-info">
-                    <div class="queue-title">${esc(t.title || t.url || t.isrc)}</div>
+                    <div class="queue-title" title="${title}">${title}</div>
                     <div class="queue-status">${esc(statusText(t))}</div>
-                    ${t.status === "downloading" ? `<div class="queue-progress"><div class="queue-progress-bar" style="width:${jsNum(t.progress)}%"></div></div>` : ""}
-                    ${t.status === "completed" && t.output_path ? `<div class="queue-path">${esc(t.output_path)}</div>` : ""}
+                    ${reasons.map((r) => `<div class="queue-reason">${esc(r)}</div>`).join("")}
+                    ${note ? `<div class="queue-reason queue-warning" title="${esc(note)}">${esc(short.length > 120 ? short.slice(0, 120) + "..." : short)}</div>` : ""}
+                    ${t.status === "downloading" ? `<progress class="queue-progress" max="100" value="${jsNum(t.progress)}" aria-label="Downloaded"></progress>` : ""}
+                    ${t.status === "completed" && t.output_path ? `<div class="queue-path" title="${esc(t.output_path)}">${esc(String(t.output_path).split("/").pop())}</div>` : ""}
                 </div>
-                ${["failed", "cancelled"].includes(t.status) ? `<button class="btn-stop-task btn-retry-task" title="Try again" onclick="window._sfRetryTask('${escJs(t.id)}')">&#x21BB;</button>` : ""}
-                ${stoppable.includes(t.status) || t.retry_at ? `<button class="btn-stop-task" title="Stop download" onclick="window._sfCancelTask('${escJs(t.id)}')">&#x25A0;</button>` : ""}
+                <div class="queue-buttons">
+                    ${["failed", "cancelled"].includes(t.status) ? button("_sfRetryTask", "Try again", " btn-retry-task", '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>') : ""}
+                    ${queueGroup(t) < 2 || t.retry_at ? button("_sfCancelTask", "Stop download", "", '<rect x="6" y="6" width="12" height="12"/>') : ""}
+                </div>
             </div>
-        `).join("");
+        `;
+    }
+
+    // Change only what differs: a progress event must not take the focus, the scroll position or a click.
+    function patchQueue(list, html) {
+        if (!list.querySelector?.(".queue-item")) {
+            list.innerHTML = html;
+            return;
+        }
+        const held = document.activeElement;
+        const heldId = list.contains(held) ? held.closest(".queue-item").dataset.id : null;
+        const next = document.createElement("div");
+        next.innerHTML = html;
+        const old = new Map([...list.children].map((el) => [el.dataset.id, el]));
+        [...next.children].forEach((fresh, i) => {
+            const el = old.get(fresh.dataset.id) || fresh;
+            old.delete(fresh.dataset.id);
+            if (el !== fresh) {
+                el.className = fresh.className;
+                for (const part of [".queue-info", ".queue-buttons"]) {
+                    const have = el.querySelector(part), want = fresh.querySelector(part);
+                    if (have.innerHTML !== want.innerHTML) have.replaceWith(want);
+                }
+            }
+            if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+        });
+        old.forEach((el) => el.remove());
+        if (!heldId || document.activeElement === held) return;
+        const row = [...list.children].find((el) => el.dataset.id === heldId);
+        (held.isConnected ? held : row?.querySelector("button") || $("#btn-close-queue")).focus({ preventScroll: true });
     }
 
     function statusText(t) {
         switch (t.status) {
-            case "queued": return "Queued";
-            case "resolving": return "Resolving...";
-            case "downloading": return t.error ? `⚠ ${t.error}` : `Downloading ${Math.round(t.progress)}%`;
-            case "converting": return "Converting...";
-            case "resampling": return "Resampling to Hi-Res...";
-            case "embedding": return "Embedding metadata & lyrics...";
-            case "completed": return `✓ Completed${t.source ? ' via ' + t.source : ''}`;
-            case "failed": return `✕ Failed: ${t.error}`
-                + (t.retry_at ? ` (next try at ${new Date(t.retry_at * 1000).toLocaleTimeString()})` : "");
-            case "cancelled": return "✕ Cancelled";
+            case "queued": return "Waiting";
+            case "resolving": return "Finding sources";
+            case "downloading": return `Downloading ${Math.round(t.progress)}%`;
+            case "converting": return "Converting";
+            case "resampling": return "Converting to Hi-Res";
+            case "embedding": return "Writing tags";
+            case "completed": return `Done${t.source ? ", from " + t.source : ""}`;
+            case "failed": return "Failed"
+                + (t.retry_at ? `, next try at ${new Date(t.retry_at * 1000).toLocaleTimeString()}` : "");
+            case "cancelled": return "Stopped";
             default: return t.status;
         }
     }
@@ -2000,16 +1733,15 @@
         }
         // The app tries again by itself, so only the last failure is worth a message.
         if (data.status === "failed" && !data.retry_at) toast(`"${data.title || data.url}" failed: ${data.error}`, "error");
-        if (data.status === "cancelled") toast(`"${data.title || data.url}" cancelled`, "info");
+        if (data.status === "cancelled") toast(`"${data.title || data.url}" stopped`, "info");
     });
 
     // ── Search Filters Modal ───────────────────────────────
     $("#btn-search-filters").addEventListener("click", () => {
         _syncSearchFilterModalFromState();
-        searchFilterModal.classList.remove("hidden");
+        openDialog(searchFilterModal);
     });
-    $("#btn-close-search-filters").addEventListener("click", () => searchFilterModal.classList.add("hidden"));
-    searchFilterModal.querySelector(".modal-overlay").addEventListener("click", () => searchFilterModal.classList.add("hidden"));
+    $("#btn-close-search-filters").addEventListener("click", () => closeDialog(searchFilterModal));
     $("#btn-reset-search-filters").addEventListener("click", () => {
         _searchFilters = JSON.parse(JSON.stringify(_defaultSearchFilters));
         _syncSearchFilterModalFromState();
@@ -2017,67 +1749,78 @@
     });
     $("#btn-apply-search-filters").addEventListener("click", () => {
         _applySearchFilterModalToState();
-        searchFilterModal.classList.add("hidden");
+        closeDialog(searchFilterModal);
         if (_latestSearchPayload) _rerenderSearchFromState();
     });
 
     // ── Settings Modal ──────────────────────────────────────
+    let _savedSettings = "";
+    let _savedDir = "";
+    const settingsValues = () => JSON.stringify([...$$("#settings-modal input, #settings-modal select")]
+        .map((el) => el.type === "checkbox" ? el.checked : el.value));
+    const updateSaveButton = () => $("#btn-save-settings").disabled = settingsValues() === _savedSettings;
+    settingsModal.addEventListener("input", updateSaveButton);
+    settingsModal.addEventListener("change", updateSaveButton);
+
     $("#btn-settings").addEventListener("click", async () => {
         try {
             const resp = await fetch("/api/settings");
             const s = await resp.json();
-            $("#setting-dir").value = s.output_dir || "";
+            $("#setting-dir").value = _savedDir = s.output_dir || "";
             $("#setting-source").value = s.preferred_source || "tidal";
             $("#setting-quality").value = s.quality || "LOSSLESS";
             $("#setting-lyrics").checked = s.embed_lyrics !== false;
             $("#setting-resample").checked = s.auto_resample !== false;
-        } catch (e) { /* ignore */ }
-        settingsModal.classList.remove("hidden");
+        } catch (e) {
+            toast("Could not load the settings", "error");
+        }
+        _savedSettings = settingsValues();
+        updateSaveButton();
+        $("#sources-result").textContent = "";
+        $("#update-result").textContent = "";
+        openDialog(settingsModal);
     });
-    $("#btn-close-settings").addEventListener("click", () => settingsModal.classList.add("hidden"));
-    settingsModal.querySelector(".modal-overlay").addEventListener("click", () => settingsModal.classList.add("hidden"));
+    $("#btn-close-settings").addEventListener("click", () => closeDialog(settingsModal));
 
     // ── Update Check ──────────────────────────────────────────
-    $("#btn-check-update").addEventListener("click", async () => {
+    $("#btn-check-update").addEventListener("click", checkForUpdates);
+
+    async function checkForUpdates() {
+        const result = $("#update-result");
+        result.textContent = "Checking...";
         try {
             const resp = await fetch("/api/check-update");
             const data = await resp.json();
-            if (data.update_available) {
-                const width = 68;
-                const lines = [
-                    "",
-                    ` ╭${"─".repeat(width - 2)}╮`,
-                    ` │  NEW VERSION AVAILABLE! (${data.current} -> ${data.latest})${" ".repeat(Math.max(0, width - 2 - 32 - data.current.length - data.latest.length))}│`,
-                    ` ├${"─".repeat(width - 2)}┤`,
-                    ` │  Module: pip install -U songsfetch${" ".repeat(Math.max(0, width - 2 - 30))}│`,
-                    ` │  App:    https://github.com/ShuShuzinhuu/SpotiFLAC-Module-Version${" ".repeat(Math.max(0, width - 2 - 56))}│`,
-                    ` ╰${"─".repeat(width - 2)}╯`,
-                    ""
-                ];
-                alert(lines.join("\n"));
-            } else {
-                alert("You are on the latest version!");
-            }
+            // Without a current version the server could not reach the package index.
+            result.textContent = data.update_available
+                ? `Version ${data.latest} is available (you have ${data.current}). To update, run: pip install -U songsfetch`
+                : data.current ? `You have the latest version (${data.current}).` : "Could not check for updates.";
         } catch (e) {
-            alert("Could not check for updates.");
+            result.textContent = "Could not check for updates.";
         }
-    });
+    }
 
     $("#btn-save-settings").addEventListener("click", async () => {
+        const dir = $("#setting-dir").value;
         try {
-            await fetch("/api/settings", {
+            const resp = await fetch("/api/settings", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                    output_dir: $("#setting-dir").value,
+                    output_dir: dir,
                     preferred_source: $("#setting-source").value,
                     quality: $("#setting-quality").value,
                     embed_lyrics: $("#setting-lyrics").checked,
                     auto_resample: $("#setting-resample").checked,
                 }),
             });
+            if (!resp.ok) throw new Error("Could not save the settings");
+            // Pages that showed the old download folder follow the new one.
+            Object.values(folders).forEach(({ input }) => {
+                if (dir.trim() && $(input).value === _savedDir) $(input).value = dir.trim();
+            });
             toast("Settings saved", "success");
-            settingsModal.classList.add("hidden");
+            closeDialog(settingsModal);
         } catch (e) {
             toast(e.message, "error");
         }
@@ -2085,24 +1828,21 @@
 
     $("#btn-sync-proxies").addEventListener("click", async () => {
         const btn = $("#btn-sync-proxies");
-        const originalText = btn.textContent;
+        const result = $("#sources-result");
         btn.disabled = true;
-        btn.textContent = "Syncing...";
+        result.textContent = "Refreshing...";
         try {
             const resp = await fetch("/api/proxies/refresh", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
             });
             const data = await resp.json();
-            if (!resp.ok || data.error) {
-                throw new Error(data.error || "Failed to trigger proxy sync");
-            }
-            toast(`Proxy registry updated from ${data.registry_repo}`, "success");
+            if (!resp.ok || data.error) throw new Error(data.error || "Could not refresh the source list");
+            result.textContent = `Source list updated from ${data.registry_repo}.`;
         } catch (e) {
-            toast(e.message || "Failed to trigger proxy sync", "error");
+            result.textContent = e.message || "Could not refresh the source list";
         } finally {
             btn.disabled = false;
-            btn.textContent = originalText;
         }
     });
 
@@ -2128,16 +1868,18 @@
     });
 
     // ── Helpers ──────────────────────────────────────────────
-    function showLoading() {
+    function showLoading(text) {
         hideAll();
-        if (searchFilters) searchFilters.classList.remove("hidden");
+        $("#loading-text").textContent = text;
         loading.classList.remove("hidden");
     }
 
-    function showEmpty() {
+    // The reason stays in the page until the next search or link.
+    function showFailure(title, reason) {
         hideAll();
-        if (searchFilters) searchFilters.classList.add("hidden");
-        empty.classList.remove("hidden");
+        const card = $("#resolve-results");
+        card.classList.remove("hidden");
+        card.innerHTML = `<div class="empty-state" role="alert"><p class="empty-title">${esc(title)}</p><p class="hint">${esc(reason)}</p></div>`;
     }
     function hideAll() {
         $("#search-results").classList.add("hidden");
@@ -2192,9 +1934,14 @@
     function toast(msg, type = "") {
         const el = document.createElement("div");
         el.className = `toast ${type}`;
-        el.textContent = msg;
-        $("#toast-container").appendChild(el);
-        setTimeout(() => el.remove(), 4000);
+        const kind = document.createElement("strong");
+        kind.className = "toast-kind";
+        kind.textContent = { success: "Done", error: "Error" }[type] || "Info";
+        el.append(kind, msg);
+        const box = $("#toast-container");
+        box.appendChild(el);
+        while (box.children.length > 3) box.firstElementChild.remove();
+        setTimeout(() => el.remove(), 5000);
     }
 
     // ── Preview Player ────────────────────────────────────────
@@ -2250,9 +1997,9 @@
         }).catch((err) => (err.name === "AbortError" ? end() : fail()));
     };
 
-    function previewBtn(previewUrl) {
+    function previewBtn(previewUrl, title) {
         if (!previewUrl) return "";
-        return `<button class="btn-preview" onclick="window.sfTogglePreview('${escJs(previewUrl)}', this)" title="Preview"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`;
+        return `<button class="btn-preview" onclick="window.sfTogglePreview('${escJs(previewUrl)}', this)" title="Preview" aria-label="Preview${title ? ` ${esc(title)}` : ""}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`;
     }
 
     function _watchSentinel(sentinelId, callback) {
@@ -2272,43 +2019,10 @@
         if (old) { old.disconnect(); _sectionObservers.delete(sentinelId); }
     }
 
-    function _ensureSearchSentinel() {
-        if (!searchPagination.hasMore || searchPagination.loading) return;
-        if (!_isSectionEnabled("tracks")) return;
-        const section = $("#tracks-results-section");
-        if (!section) return;
-
-        _unwatchSentinel("search-tracks-sentinel");
-        const existing = $("#search-tracks-sentinel");
-        if (existing) existing.remove();
-
-        const sentinel = document.createElement("div");
-        sentinel.id = "search-tracks-sentinel";
-        sentinel.className = "load-sentinel";
-        sentinel.textContent = "Scroll to load more tracks";
-        section.appendChild(sentinel);
-        _watchSentinel("search-tracks-sentinel", loadMoreSearch);
-    }
-
-    let _searchScrollTicking = false;
-    window.addEventListener("scroll", () => {
-        if (_searchScrollTicking) return;
-        _searchScrollTicking = true;
-        requestAnimationFrame(() => {
-            _searchScrollTicking = false;
-            if (!searchPagination.hasMore || searchPagination.loading) return;
-            const sentinel = $("#search-tracks-sentinel");
-            if (!sentinel) return;
-            const rect = sentinel.getBoundingClientRect();
-            if (rect.top <= (window.innerHeight + 300)) {
-                loadMoreSearch();
-            }
-        });
-    }, { passive: true });
-
     // Init
     _renderSearchFilterSummary();
     updateQueueBadge();
+    loadRecent();
     // Load history on init if history page is active
     if ($("#page-history").classList.contains("active")) loadHistory();
 })();
