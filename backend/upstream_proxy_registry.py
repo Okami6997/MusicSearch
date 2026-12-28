@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import time
@@ -20,11 +21,17 @@ REGISTRY_GIST_URL = (
     "https://gist.githubusercontent.com/BartolomeoRusso9/"
     "ef9fdbbc894818aea89d25a8d99f8c77/raw"
 )
-REGISTRY_CACHE_FILE = Path(__file__).resolve().parents[1] / ".upstream-proxy-registry.json"
+BUNDLED_CACHE_FILE = Path(__file__).resolve().parents[1] / ".upstream-proxy-registry.json"
+_DATA_DIR = os.environ.get("SONGSFETCH_DATA_DIR")
+REGISTRY_CACHE_FILE = Path(_DATA_DIR) / BUNDLED_CACHE_FILE.name if _DATA_DIR else BUNDLED_CACHE_FILE
 REGISTRY_CACHE_TTL_SECONDS = 60 * 60
 
 _SEED_PARTS = [b"spotif", b"lac:co", b"mmunity:url:v1"]
 _AAD = b"spotiflac|community|url|v1"
+
+logger = logging.getLogger(__name__)
+# Holds the last fetch when it cannot be written to disk.
+_unsaved_cache: dict = {}
 
 
 def _decrypt_base64_payload(b64_string: str) -> dict:
@@ -56,12 +63,13 @@ def _fetch_upstream_registry() -> dict:
     return _decrypt_base64_payload(resp.text)
 
 
-def _load_cache() -> dict:
-    if not REGISTRY_CACHE_FILE.exists():
+def _read_cache(path: Path) -> dict:
+    if not path.exists():
         return {}
     try:
-        with REGISTRY_CACHE_FILE.open("r", encoding="utf-8") as fh:
-            return json.load(fh)
+        with path.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -94,23 +102,44 @@ def _merge_registries(upstream: dict, cached: dict) -> dict:
     return merged
 
 
+def _fetched_at(cache: dict, now: int) -> int:
+    """Return the fetch time, or 0 when it is unreadable or in the future."""
+    try:
+        stamp = int(cache.get("_fetched_at", 0) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return stamp if stamp <= now else 0
+
+
 def load_registry(force_refresh: bool = False) -> tuple[dict, str]:
     """Return (registry, source) where source is 'remote' or 'cache'."""
+    global _unsaved_cache
     now = int(time.time())
-    cached = _load_cache()
-    fetched_at = int(cached.get("_fetched_at", 0) or 0)
+    bundled = _read_cache(BUNDLED_CACHE_FILE)
+    copies = (_unsaved_cache, _read_cache(REGISTRY_CACHE_FILE), bundled)
+    cached = max(filter(None, copies), key=lambda c: _fetched_at(c, now), default={})
+    curated = bundled.get("registry", {})
+    if bundled:
+        # A readable bundled copy without the section means no fallbacks.
+        curated = {"fallbacks": {}, **(curated or {})}
 
-    if not force_refresh and cached and (now - fetched_at) < REGISTRY_CACHE_TTL_SECONDS:
-        return cached.get("registry", {}), "cache"
+    if not force_refresh and cached and (now - _fetched_at(cached, now)) < REGISTRY_CACHE_TTL_SECONDS:
+        return _merge_registries(cached.get("registry", {}), curated), "cache"
 
     try:
-        registry = _merge_registries(_fetch_upstream_registry(), cached.get("registry", {}))
-        _save_cache({"_fetched_at": now, "registry": registry})
-        return registry, "remote"
+        registry = _merge_registries(_fetch_upstream_registry(), curated)
     except Exception:
-        if cached:
-            return cached.get("registry", {}), "cache"
+        if cached and not force_refresh:
+            return _merge_registries(cached.get("registry", {}), curated), "cache"
         raise
+
+    payload = {"_fetched_at": now, "registry": registry}
+    try:
+        _save_cache(payload)
+    except OSError as exc:
+        logger.warning("Could not save proxy registry to %s: %s", REGISTRY_CACHE_FILE, exc)
+        _unsaved_cache = payload
+    return registry, "remote"
 
 
 def refresh_registry() -> dict:

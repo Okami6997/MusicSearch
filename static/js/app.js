@@ -521,45 +521,45 @@
             <div class="track-info">
                 <div class="track-title">${esc(t.title)}</div>
                 <div class="track-artist">${esc(t.artist)}${t.album ? ' · ' + esc(t.album) : ''}</div>
-                <div class="track-meta">${serviceBadge(t.service || (searchSource === "itunes" ? "Apple Music" : "Qobuz"))}${t.isrc ? ' <span>ISRC: ' + esc(t.isrc) + '</span>' : ''}${t.hires ? ' <span>Hi-Res</span>' : ''}${t.sample_rate ? ' <span>' + t.sample_rate + 'kHz/' + t.bit_depth + 'bit</span>' : ''}</div>
+                <div class="track-meta">${serviceBadge(t.service || (searchSource === "itunes" ? "Apple Music" : "Qobuz"))}${t.isrc ? ' <span>ISRC: ' + esc(t.isrc) + '</span>' : ''}${t.hires ? ' <span>Hi-Res</span>' : ''}${t.sample_rate ? ' <span>' + esc(t.sample_rate) + 'kHz/' + esc(t.bit_depth) + 'bit</span>' : ''}</div>
             </div>
             <span class="track-duration">${fmtDuration(t.duration_ms)}</span>
             <div class="track-actions">
                 ${previewBtn(t.preview_url)}
-                <button class="btn-dl" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title)}','${escJs(t.artist)}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${t.duration_ms || 0},${t.track_number || 0},${t.total_tracks || 0},${t.disc_number || 0},'${escJs(t.year || '')}')">Download</button>
+                <button class="btn-dl" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title)}','${escJs(t.artist)}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}')">Download</button>
             </div>
         </div>`;
     }
 
     function _renderArtistRow(a, searchSource) {
-        const src = esc(a.source || searchSource || 'qobuz');
+        const src = escJs(a.source || searchSource || 'qobuz');
         return `<div class="track-row artist-row">
                 <img class="track-cover" src="${esc(a.image_url || '')}" alt="" loading="lazy" style="border-radius:50%"
                      onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2248%22 height=%2248%22><rect fill=%22%23262626%22 width=%2248%22 height=%2248%22 rx=%2224%22/></svg>'">
                 <div class="track-info">
                     <div class="track-title">${esc(a.name)}</div>
-                    <div class="track-artist">${a.albums_count ? a.albums_count + ' albums' : 'Artist'}</div>
+                    <div class="track-artist">${a.albums_count ? esc(a.albums_count) + ' albums' : 'Artist'}</div>
                     <div class="track-meta">${serviceBadge(a.service || (searchSource === "itunes" ? "Apple Music" : "Qobuz"))}</div>
                 </div>
                 <div class="track-actions album-actions">
-                    <button class="btn-ghost" onclick="window.sfOpenDetailModal('artist','${esc(String(a.id || ''))}','${src}','${escJs(a.name || '')}','','${escJs(a.image_url || '')}')">View</button>
+                    <button class="btn-ghost" onclick="window.sfOpenDetailModal('artist','${escJs(a.id || '')}','${src}','${escJs(a.name || '')}','','${escJs(a.image_url || '')}')">View</button>
                 </div>
             </div>`;
     }
 
     function _renderAlbumRow(al, searchSource) {
-        const src = esc(al.source || searchSource || 'qobuz');
+        const src = escJs(al.source || searchSource || 'qobuz');
         return `<div class="track-row album-row">
                 <img class="track-cover" src="${esc(al.cover_url || '')}" alt="" loading="lazy"
                      onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2248%22 height=%2248%22><rect fill=%22%23262626%22 width=%2248%22 height=%2248%22/></svg>'">
                 <div class="track-info">
                     <div class="track-title">${esc(al.title)}</div>
-                    <div class="track-artist">${esc(al.artist)}${al.tracks_count ? ' · ' + al.tracks_count + ' tracks' : ''}${al.release_date ? ' · ' + esc(al.release_date.substring(0, 4)) : ''}</div>
+                    <div class="track-artist">${esc(al.artist)}${al.tracks_count ? ' · ' + esc(al.tracks_count) + ' tracks' : ''}${al.release_date ? ' · ' + esc(al.release_date.substring(0, 4)) : ''}</div>
                     <div class="track-meta">${serviceBadge(al.service || (searchSource === "itunes" ? "Apple Music" : "Qobuz"))}${al.hires ? ' <span>Hi-Res</span>' : ''}</div>
                 </div>
                 <div class="track-actions album-actions">
-                    <button class="btn-ghost" onclick="window.sfOpenDetailModal('album','${esc(String(al.id || ''))}','${src}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">View</button>
-                    <button class="btn-dl" onclick="window.sfDownloadAlbum('${esc(String(al.id || ''))}','${src}','${esc(al.title || '')}','${esc(al.artist || '')}','${esc(al.cover_url || '')}')">Download Album</button>
+                    <button class="btn-ghost" onclick="window.sfOpenDetailModal('album','${escJs(al.id || '')}','${src}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">View</button>
+                    <button class="btn-dl" onclick="window.sfDownloadAlbum('${escJs(al.id || '')}','${src}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">Download Album</button>
                 </div>
             </div>`;
     }
@@ -570,7 +570,7 @@
 
     function _buildSectionHeading(sectionKey, label, totalCount) {
         return `<div class="results-section" id="${sectionKey}-results-section">
-            <h3 class="results-heading" data-section-heading="${sectionKey}" onclick="window.sfOpenSectionModal('${sectionKey}')">
+            <h3 class="results-heading" data-section-heading="${sectionKey}" onclick="window.sfOpenSectionModal('${escJs(sectionKey)}')">
                 ${_chevronSvg}${esc(label)}<span class="section-count">${totalCount}</span>
             </h3>
         </div>`;
@@ -765,7 +765,7 @@
         tracks.forEach((t, i) => {
             html += `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border, #333)">`;
             html += `<span>${i+1}. ${esc(t.title || 'Unknown')} — ${esc(t.artist || '')}</span>`;
-            html += `<button class="btn-ghost" style="font-size:12px;padding:2px 8px" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${t.duration_ms || 0},${t.track_number || 0},${t.total_tracks || 0},${t.disc_number || 0},'${escJs(t.year || '')}')">Download</button>`;
+            html += `<button class="btn-ghost" style="font-size:12px;padding:2px 8px" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}')">Download</button>`;
             html += `</div>`;
         });
         html += '</div>';
@@ -811,7 +811,7 @@
         tracks.forEach((t, i) => {
             html += `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border, #333)">`;
             html += `<span>${i+1}. ${esc(t.title || 'Unknown')} — ${esc(t.artist || '')}</span>`;
-            html += `<button class="btn-ghost" style="font-size:12px;padding:2px 8px" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${t.duration_ms || 0},${t.track_number || 0},${t.total_tracks || 0},${t.disc_number || 0},'${escJs(t.year || '')}')">Download</button>`;
+            html += `<button class="btn-ghost" style="font-size:12px;padding:2px 8px" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}')">Download</button>`;
             html += `</div>`;
         });
         html += '</div>';
@@ -860,7 +860,7 @@
         $("#platform-list").innerHTML = platforms.map((p) => {
             const avail = p.url || p.available;
             return `
-                <div class="platform-item ${avail ? 'available' : 'unavailable'}" data-platform="${p.key}" data-url="${escAttr(p.url || '')}">
+                <div class="platform-item ${avail ? 'available' : 'unavailable'}" data-platform="${p.key}" data-url="${esc(p.url || '')}">
                     <span class="platform-name">${p.name}</span>
                     <span class="platform-status">${avail ? '✓' : '✕'}</span>
                 </div>`;
@@ -903,7 +903,7 @@
         // Playlist download button
         if (isPlaylist) {
             const src = parsed.platform === "spotify" ? "spotify" : "apple_music";
-            actionsHtml += `<button class="btn-primary" style="margin-top:12px" onclick="window.sfDownloadPlaylist('${esc(url)}','${src}')">Download Playlist</button>`;
+            actionsHtml += `<button class="btn-primary" style="margin-top:12px" onclick="window.sfDownloadPlaylist('${escJs(url)}','${escJs(src)}')">Download Playlist</button>`;
         } else if (isAlbum) {
             // Album URL reached renderResolveResults (album expansion likely failed) — try again via download/album
             const albumId = parsed.id || "";
@@ -1061,11 +1061,11 @@
         if (kind === "album") {
             return `<div class="expand-list">${items.map((t) => `
                 <div class="expand-row">
-                    <span class="expand-index">${t.track_number ? String(t.track_number).padStart(2, "0") : "--"}</span>
+                    <span class="expand-index">${t.track_number ? esc(String(t.track_number).padStart(2, "0")) : "--"}</span>
                     <span class="expand-main">${esc(t.title || "Untitled")}${t.artist ? ` <span class="text-muted">- ${esc(t.artist)}</span>` : ""}</span>
                     <span class="expand-time">${fmtDuration(t.duration_ms || 0)}</span>
                     <span class="expand-action">
-                        <button class="btn-ghost" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${t.duration_ms || 0},${t.track_number || 0},${t.total_tracks || 0},${t.disc_number || 0},'${escJs(t.year || '')}')">Download</button>
+                        <button class="btn-ghost" onclick="window.sfDownload('${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}')">Download</button>
                     </span>
                 </div>
             `).join("")}</div>`;
@@ -1075,10 +1075,10 @@
             <div class="expand-row">
                 <span class="expand-index"></span>
                 <span class="expand-main">${esc(al.title || "Untitled")}${al.release_date ? ` <span class="text-muted">(${esc(String(al.release_date).substring(0, 4))})</span>` : ""}</span>
-                <span class="expand-time">${al.tracks_count ? `${al.tracks_count} tracks` : ""}</span>
+                <span class="expand-time">${al.tracks_count ? `${esc(al.tracks_count)} tracks` : ""}</span>
                 <span class="expand-action">
-                    <button class="btn-ghost" onclick="window.sfOpenDetailModal('album','${esc(String(al.id || ''))}','${esc(al.source || source || 'qobuz')}','${esc(al.title || '')}','${esc(al.artist || '')}','${esc(al.cover_url || '')}')">View</button>
-                    <button class="btn-ghost" onclick="window.sfDownloadAlbum('${esc(String(al.id || ''))}','${esc(al.source || source || 'qobuz')}','${esc(al.title || '')}','${esc(al.artist || '')}','${esc(al.cover_url || '')}')">Download Album</button>
+                    <button class="btn-ghost" onclick="window.sfOpenDetailModal('album','${escJs(al.id || '')}','${escJs(al.source || source || 'qobuz')}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">View</button>
+                    <button class="btn-ghost" onclick="window.sfDownloadAlbum('${escJs(al.id || '')}','${escJs(al.source || source || 'qobuz')}','${escJs(al.title || '')}','${escJs(al.artist || '')}','${escJs(al.cover_url || '')}')">Download Album</button>
                 </span>
             </div>
         `).join("")}</div>`;
@@ -1157,7 +1157,7 @@
                 </label>
                 <span class="file-icon">♪</span>
                 <span class="file-name-wrap">
-                    <span class="file-name" onclick="window.sfShowFileMeta('${esc(file.path)}')" style="cursor:pointer">${esc(file.name)}</span>
+                    <span class="file-name" onclick="window.sfShowFileMeta('${escJs(file.path)}')" style="cursor:pointer">${esc(file.name)}</span>
                     ${renderFileMetaSummary(file)}
                 </span>
                 <span class="file-size">${fmtSize(file.size)}</span>
@@ -1367,8 +1367,8 @@
                 <div class="meta-grid">
                     <div><strong>Artist:</strong> ${esc(data.artist)}</div>
                     <div><strong>Album:</strong> ${esc(data.album)}</div>
-                    <div><strong>Track:</strong> ${data.track_number || '-'}</div>
-                    <div><strong>Disc:</strong> ${data.disc_number || '-'}</div>
+                    <div><strong>Track:</strong> ${esc(data.track_number || '-')}</div>
+                    <div><strong>Disc:</strong> ${esc(data.disc_number || '-')}</div>
                     <div><strong>Year:</strong> ${esc(data.year || '-')}</div>
                 </div>`;
         } catch (e) {
@@ -1584,10 +1584,10 @@
                 return `<tr>
                     <td>${esc(r.file_name)}</td>
                     <td>${esc(r.codec || '-')}</td>
-                    <td>${r.sample_rate ? r.sample_rate + ' Hz' : '-'}</td>
+                    <td>${r.sample_rate ? esc(r.sample_rate) + ' Hz' : '-'}</td>
                     <td>${esc(r.bit_depth || '-')}</td>
-                    <td>${r.channels || '-'}</td>
-                    <td>${r.duration ? r.duration + 's' : '-'}</td>
+                    <td>${esc(r.channels || '-')}</td>
+                    <td>${r.duration ? esc(r.duration) + 's' : '-'}</td>
                     <td>${fmtSize(r.file_size)}</td>
                 </tr>`;
             }).join("") +
@@ -1625,7 +1625,7 @@
                 <div class="file-row">
                     <span class="file-icon">♪</span>
                     <span class="file-name">${esc(f.path.split('/').pop())}</span>
-                    <span class="file-size">${f.sample_rate ? f.sample_rate + 'Hz' : '-'} / ${f.bits_per_sample ? f.bits_per_sample + 'bit' : '-'}</span>
+                    <span class="file-size">${f.sample_rate ? esc(f.sample_rate) + 'Hz' : '-'} / ${f.bits_per_sample ? esc(f.bits_per_sample) + 'bit' : '-'}</span>
                 </div>
             `).join("") + (resampleState.hasMore ? '<div id="resample-sentinel" class="load-sentinel"></div>' : '');
             $("#btn-resample").disabled = false;
@@ -1664,7 +1664,7 @@
                 <div class="file-row">
                     <span class="file-icon">♪</span>
                     <span class="file-name">${esc(f.path.split('/').pop())}</span>
-                    <span class="file-size">${f.sample_rate ? f.sample_rate + 'Hz' : '-'} / ${f.bits_per_sample ? f.bits_per_sample + 'bit' : '-'}</span>
+                    <span class="file-size">${f.sample_rate ? esc(f.sample_rate) + 'Hz' : '-'} / ${f.bits_per_sample ? esc(f.bits_per_sample) + 'bit' : '-'}</span>
                 </div>
             `).join(''));
             if (resampleState.hasMore) {
@@ -1766,11 +1766,11 @@
             return `<div class="schedule-row">
                 <div class="schedule-main">
                     <div class="track-title">${esc(j.name || "Scheduled Remux")}</div>
-                    <div class="track-meta"><span>${esc(j.status || "scheduled")}</span> <span>${esc(when)}</span> <span>${(j.files || []).length} files</span></div>
+                    <div class="track-meta"><span>${esc(j.status || "scheduled")}</span> <span>${esc(when)}</span> <span>${jsNum((j.files || []).length)} files</span></div>
                     ${j.error ? `<div class="text-danger">${esc(j.error)}</div>` : ""}
                 </div>
                 <div class="track-actions">
-                    ${j.status === "running" ? "" : `<button class="btn-ghost" onclick="window.sfDeleteScheduledResample('${esc(j.id)}')">Delete</button>`}
+                    ${j.status === "running" ? "" : `<button class="btn-ghost" onclick="window.sfDeleteScheduledResample('${escJs(j.id)}')">Delete</button>`}
                 </div>
             </div>`;
         }).join("");
@@ -1920,16 +1920,16 @@
         }
         const stoppable = ["queued", "resolving", "downloading", "converting", "resampling", "embedding"];
         list.innerHTML = queueData.map((t) => `
-            <div class="queue-item status-${t.status}">
+            <div class="queue-item status-${esc(t.status)}">
                 <img class="queue-cover" src="${esc(t.cover_url || '')}" alt=""
                      onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2240%22 height=%2240%22><rect fill=%22%23262626%22 width=%2240%22 height=%2240%22/></svg>'">
                 <div class="queue-info">
                     <div class="queue-title">${esc(t.title || t.url || t.isrc)}</div>
-                    <div class="queue-status">${statusText(t)}</div>
-                    ${t.status === "downloading" ? `<div class="queue-progress"><div class="queue-progress-bar" style="width:${t.progress}%"></div></div>` : ""}
+                    <div class="queue-status">${esc(statusText(t))}</div>
+                    ${t.status === "downloading" ? `<div class="queue-progress"><div class="queue-progress-bar" style="width:${jsNum(t.progress)}%"></div></div>` : ""}
                     ${t.status === "completed" && t.output_path ? `<div class="queue-path">${esc(t.output_path)}</div>` : ""}
                 </div>
-                ${stoppable.includes(t.status) ? `<button class="btn-stop-task" title="Stop download" onclick="window._sfCancelTask('${esc(t.id)}')">&#x25A0;</button>` : ""}
+                ${stoppable.includes(t.status) ? `<button class="btn-stop-task" title="Stop download" onclick="window._sfCancelTask('${escJs(t.id)}')">&#x25A0;</button>` : ""}
             </div>
         `).join("");
     }
@@ -2140,15 +2140,19 @@
         return div.innerHTML.replace(/'/g, "&#39;").replace(/"/g, "&quot;");
     }
 
-    function escJs(str) {
-        // Safe for single-quoted JS string literals inside HTML attributes.
-        return esc(str).replace(/&#39;/g, "\\'").replace(/\n/g, "\\n").replace(/\r/g, "");
+    function escJs(value) {
+        // For a single-quoted JS string inside a double-quoted HTML attribute: JS escapes first, then HTML.
+        return esc(String(value ?? "")
+            .replace(/[\\']/g, "\\$&")
+            .replace(/\n/g, "\\n")
+            .replace(/\r/g, "\\r")
+            .replace(/\u2028/g, "\\u2028")
+            .replace(/\u2029/g, "\\u2029"));
     }
 
-    function escAttr(str) {
-        // Escape for double-quoted HTML attributes.
-        if (!str) return "";
-        return str.replace(/"/g, "&quot;").replace(/'/g, "&#39;").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    function jsNum(value) {
+        const n = Number(value);
+        return Number.isFinite(n) ? n : 0;
     }
 
     function serviceBadge(name) {
