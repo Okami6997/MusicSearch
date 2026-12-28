@@ -18,7 +18,7 @@ A web-based music search and download application. Search or paste any music pla
 - **Qobuz/Deezer Resolver Fallbacks** — Download resolvers use multiple provider endpoints with quality fallback for more resilient FLAC retrieval when a single upstream API is unavailable
 - **Lossless Audio** — FLAC (16-bit and 24-bit Hi-Res) from Tidal/Qobuz/Amazon; MP3 320kbps via yt-dlp from YouTube Music, using player clients with extractable audio formats
 - **Auto-Resample to Hi-Res FLAC** — Every download is automatically resampled to 192kHz/24-bit FLAC using FFmpeg (toggle in Settings). Non-FLAC sources are converted; files already at target spec are skipped
-- **Preview Playback** — 30-second DRM-free preview buttons appear on Deezer and iTunes search results; a shared audio player auto-stops when a new preview starts
+- **Preview Playback** — 30-second DRM-free preview buttons appear on Deezer and iTunes search results; a shared audio player auto-stops when a new preview or a new search starts, or when the track window closes
 - **Rich Metadata Embedding** — Title, artist, album, album artist, track number, disc number, total tracks, year, genre (MusicBrainz), label, ISRC, and cover art (FLAC, MP3, M4A)
 - **Lyrics** — Synced and plain lyrics from LRCLIB, embedded directly into audio files (USLT frames in MP3, ©lyr atoms in M4A, LYRICS tags in FLAC) for full Subsonic API/Navidrome compatibility
 - **Navidrome/Lidarr Compatible** — Full metadata and lyrics embedding ensures downloaded tracks are recognized by media servers without requiring companion files
@@ -189,7 +189,7 @@ Configure the external webhook payload URL as:
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/search?q=...` | Search catalog (title/artist/ISRC); optional `track`, `artist`, `album` params for advanced search |
+| GET | `/api/search?q=...` | Search catalog (title/artist/ISRC); optional `track`, `artist`, `album` params for advanced search. After a text search, `source_status` gives the state of each source: `healthy`, `rate_limited`, `blocked`, `degraded` or `error` |
 | GET | `/api/resolve?url=...` | Resolve a music URL (see [Limitations](#limitations) for SongLink) |
 | GET | `/api/availability?url=...` | Check platform availability |
 | GET | `/api/lyrics?track=...&artist=...` | Fetch lyrics from LRCLIB |
@@ -272,7 +272,10 @@ MusicSearch/
 │   ├── test_provider_support.py    # Providers, URL parsing, rename
 │   ├── test_queue.py               # Download queue
 │   ├── test_registry.py            # Gateway list
-│   └── frontend_escaping.test.js   # HTML and JavaScript escaping
+│   ├── test_search.py              # Search status, retries, multilingual queries
+│   ├── frontend_escaping.test.js   # HTML and JavaScript escaping
+│   ├── preview_player.test.js      # Audio preview
+│   └── search_status.test.js       # "Not available" line
 ├── templates/
 │   └── index.html          # Web UI
 └── static/
@@ -286,7 +289,7 @@ Importing `app.py` starts the provider clients. A plain test run can therefore c
 
 ```bash
 SONGSFETCH_DATA_DIR="$(mktemp -d)" SONGSFETCH_OUTPUT_DIR="$(mktemp -d)" python -m unittest discover -s tests
-node --test tests/frontend_escaping.test.js
+node --test tests/*.test.js
 ```
 
 ## Limitations
@@ -300,6 +303,13 @@ SongLink closed its public API on 31 July 2026. It answers 401 to requests witho
 - Tidal albums cannot be opened. The app shows an error.
 - Amazon albums cannot be opened, because each album lookup starts with SongLink data.
 - The resolve screen cannot start a download from a Pandora link or a Qobuz track link. `POST /api/download` still accepts a Pandora link.
+
+### Search Sources
+
+- Amazon Music search does not work, because Amazon removed a field from its public configuration.
+- Deezer search returns no tracks in regions where Deezer is closed.
+
+The search page names a service when all its searches failed.
 
 ### Apple Music Download
 

@@ -24,6 +24,14 @@
 
 ### Bug Fixes
 
+- **Audio preview (GitHub: #32)** Previews now play, and the button keeps its size. A second click stops a preview. The sound also stops when the track window closes or a new search starts.
+- **Search status (GitHub: #27)** A text search reports the status, error and response time of its 13 searches in `source_status`. The UI names a service when all its searches failed. Before, most failures looked like "no results". The server log has one warning for each failed search.
+- **Search retries (GitHub: #27)** The app retries a source up to 2 times after HTTP 429, 500, 502, 503 or 504 and after a connection error. It does not retry after a timeout or after 5 seconds. Tidal uses its next gateway instead. A search without results no longer runs twice.
+- **Tidal search (GitHub: #27)** The app tries the next gateway when one fails, for about 20 seconds in total. Tidal tracks now have their album name and cover.
+- **ISRC search (GitHub: #27)** The app asks Deezer first, then Qobuz, then runs a text search. A Deezer row has a cover, but no Hi-Res information.
+- **Empty fields from a service (GitHub: #27)** One artist or track with an empty field no longer hides all results of that service.
+- **Search text in other scripts (GitHub: #27)** The Amazon request no longer fails on Hindi, Urdu or Japanese text. New tests cover these scripts for each service.
+- **Start without Docker** `python app.py` can now send HTTPS requests with Python 3.12 and older. Before, each one failed with a RecursionError.
 - **Settings and gateway list in the data folder** With `SONGSFETCH_DATA_DIR`, the app saves both there and keeps the committed gateway list unchanged. A failed settings save now writes a warning to the log. If you already set this variable without Docker, move `.songsfetch-settings.json` from the app folder to that directory.
 - **Gateway list refresh** The app uses the newest copy, and takes the fallback pools from the committed file. A failed manual refresh now shows an error.
 - **Docker data volume (action needed)** Docker Compose now keeps `/data` in a named volume that starts empty. Before the upgrade, copy the data of the existing container (see [README.md](README.md#upgrade-an-existing-container)).
