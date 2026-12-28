@@ -1,35 +1,37 @@
 # MusicSearch
 
-A web-based music search and download application. Search or paste any music platform URL, then download audio from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, YouTube Music, or SoundCloud with embedded metadata, cover art, lyrics, and genre info — optimized for Navidrome and Lidarr compatibility.
+A web-based music search and download application. Search or paste any music platform URL in one field, then download audio from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, YouTube Music, or SoundCloud with embedded metadata, cover art, lyrics, and genre info — optimized for Navidrome and Lidarr compatibility.
 
 > **Note:** Apple Music is not available as a download source. See [Limitations](#limitations) below.
 
 ## Features
 
-- **Music Search** — Search by title, artist, or ISRC across Qobuz, iTunes, Spotify, Tidal, Deezer, Amazon Music, YouTube Music, and SoundCloud with concurrent async service fan-out; each search runs in single-call mode (no API pagination), query-scoped incremental updates append incoming chunks as they arrive, and the live track feed merges cross-service tracks with dedupe
-- **Advanced Search** — Expand the search bar to reveal three dedicated input fields (Track, Artist, Album) for more precise, structured queries. Fields are combined into a composite query sent to all services; collapsing the panel merges values back into the main search bar
-- **Search Source Toggles** — Show/hide result sections (Tracks, Artists, Albums) and individual services (Qobuz, Apple Music, YouTube, Deezer, SoundCloud, Tidal, Spotify, Amazon) using the filter modal in the Search UI
-- **Section Modals** — Clicking a section heading (Tracks, Artists, Albums) opens a full-screen modal with infinite scroll for browsing large result sets without clipping or layout constraints
-- **Album/Artist Detail Modal** — "View" button on album and artist rows opens a stacking detail modal with cover art, metadata, and track listing; artist expand includes per-album "View" buttons for drilling into track lists
-- **URL Resolve** — Paste any music URL (Tidal, Amazon, Deezer, Qobuz, Apple Music, Pandora, YouTube Music, Soundcloud), including `on.soundcloud.com` short links, to retrieve provider metadata where supported. Monochrome and slsknet.org links are recognised only. It also finds the same track on Deezer, Spotify and Apple Music when the match is safe (see [Limitations](#limitations))
-- **Album & Playlist Expansion** — Paste an album or playlist URL from Spotify, YouTube Music, Apple Music, or SoundCloud, or an album URL from Tidal, Deezer, or Amazon Music, and expand it into individual tracks with a single-click "Download All" batch action
-- **Multi-Source Download** — Downloads from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, YouTube Music, and SoundCloud with automatic failover; the configured preferred source is attempted first (after the healthy sources while it is in cooldown), while a source explicitly selected on the URL resolution screen is used exclusively
-- **Provider health and cooldown** — The queue detects failing services, backs them off temporarily, and shows retry timing and last-error info directly in the queue panel.
+- **Music Search** — Search by title, artist, or ISRC across Qobuz, iTunes, Spotify, Tidal, Deezer, Amazon Music, YouTube Music, and SoundCloud with concurrent async service fan-out; each search runs in single-call mode (no API pagination), query-scoped incremental updates append incoming chunks as they arrive, and the live track feed merges cross-service tracks with dedupe. Results show on the page at once, in tabs for Tracks, Albums and Artists
+- **Advanced Search** — The **Advanced** button shows three input fields (Track, Artist, Album) for more precise, structured queries. Fields are combined into a composite query sent to all services; closing them merges the values back into the main search field
+- **Search Filters** — The **Filter** button shows or hides result types (Tracks, Artists, Albums) and individual services (Qobuz, Apple Music, YouTube Music, Deezer, SoundCloud, Tidal, Spotify, Amazon Music)
+- **Long Result Lists** — A tab shows 50 results first and adds more when you scroll
+- **Album and Artist Views** — The **View** button on album and artist rows opens a dialog with cover art and a list of tracks or albums; each album of an artist has its own **View** button
+- **Open Link** — Paste any music URL (Tidal, Amazon, Deezer, Qobuz, Apple Music, Pandora, YouTube Music, Soundcloud), including `on.soundcloud.com` short links, into the search field. The button changes to **Open link** and shows provider metadata where supported. Monochrome and slsknet.org links are recognised only. It also finds the same track on Deezer, Spotify and Apple Music when the match is safe (see [Limitations](#limitations))
+- **Album & Playlist Expansion** — Paste an album or playlist URL from Spotify, YouTube Music, Apple Music, or SoundCloud, or an album URL from Tidal, Deezer, or Amazon Music, and expand it into individual tracks with a single-click **Download all** batch action
+- **Multi-Source Download** — Downloads from Tidal, Spotify, Deezer, Qobuz, Amazon Music, Pandora, YouTube Music, and SoundCloud with automatic failover; the configured preferred source is attempted first (after the healthy sources while it is in cooldown), while a source that you select for one download (in the link view or in the download options) is used exclusively
+- **Download Options** — The options button next to a download button sets these for one download: source, quality, format (original or MP3 320 kbit/s), 192 kHz conversion, lyrics, cover art and details (genre, label and year from MusicBrainz). The choice stays until you reload the page. The normal **Download** button uses the settings. If the MP3 conversion fails, the app keeps the original file and the queue shows a note
+- **Provider health and cooldown** — The queue detects failing services and backs them off temporarily. The queue panel lists the paused sources and their wait time.
 - **Qobuz/Deezer Resolver Fallbacks** — Download resolvers use multiple provider endpoints with quality fallback for more resilient FLAC retrieval when a single upstream API is unavailable
 - **Lossless Audio** — FLAC (16-bit and 24-bit Hi-Res) from Tidal/Qobuz/Amazon; the original stream (Opus, M4A or MP3) via yt-dlp from YouTube Music and SoundCloud, without a second encoding
-- **Auto-Resample to Hi-Res FLAC** — Lossless downloads are automatically resampled to 192kHz/24-bit FLAC using FFmpeg (toggle in Settings). Files already at target spec are skipped. Lossy files (Opus, M4A, MP3) stay as they are, because a FLAC of them is larger but not better
-- **Preview Playback** — 30-second DRM-free preview buttons appear on Deezer and iTunes search results; a shared audio player auto-stops when a new preview or a new search starts, or when the track window closes
+- **Auto-Resample to Hi-Res FLAC** — Lossless downloads are automatically resampled to 192kHz/24-bit FLAC using FFmpeg (**Convert lossless files** in Settings). Files already at target spec are skipped. Lossy files (Opus, M4A, MP3) stay as they are, because a FLAC of them is larger but not better
+- **Preview Playback** — 30-second DRM-free preview buttons appear on Deezer and iTunes search results; a shared audio player auto-stops when a new preview or a new search starts, or when the track dialog closes
 - **Rich Metadata Embedding** — Title, artist, album, album artist, track number, disc number, total tracks, year, genre (MusicBrainz), label, ISRC, and cover art (FLAC, Opus, MP3, M4A)
 - **Lyrics** — Synced and plain lyrics from LRCLIB, embedded directly into audio files (USLT frames in MP3, ©lyr atoms in M4A, LYRICS tags in FLAC and Opus) for full Subsonic API/Navidrome compatibility
 - **Navidrome/Lidarr Compatible** — Full metadata and lyrics embedding ensures downloaded tracks are recognized by media servers without requiring companion files
-- **Audio Analysis** — Analyze audio files for codec, sample rate, bit depth, duration, and bitrate (FFprobe)
-- **Audio Resampling** — Change sample rate and bit depth of audio files (FFmpeg), with batch processing
-- **File Manager** — Browse audio files, view metadata, and batch rename using format templates; renaming synchronizes embedded title, artist, album, track, disc, and year tags with the template
+- **Audio Analysis** — The **Analysis** page shows codec, sample rate, bit depth, channels, duration and size of the selected files (FFprobe)
+- **Audio Conversion** — The **Convert** page changes the sample rate and bit depth of the selected files (FFmpeg), now or at a scheduled time. It asks before it deletes originals
+- **Library** — Browse and search audio files, view metadata, delete files after a confirmation, and batch rename using format templates; renaming synchronizes embedded title, artist, album, track, disc, and year tags with the template. Library, Analysis and Convert open the download folder automatically
 - **Operation History** — SQLite-based history tracking downloads, resampling, renaming, and analysis operations
 - **Download Validation** — Duration-based validation to detect preview/sample files, including SoundCloud tracks that expose separate preview and full-length durations
 - **Persistent settings** — Download preferences now persist across restarts using a local settings file.
-- **Real-time Progress** — WebSocket-based download queue with live progress updates
-- **Dark UI** — Clean, responsive dark-themed web interface with tabbed navigation
+- **Real-time Progress** — WebSocket-based download queue with live progress updates, in a panel on the right side (full screen on a phone)
+- **Start Page** — Before the first search, the Search page shows the covers of your recent downloads. A cover opens the Library with the files of that album
+- **Dark UI** — Warm, responsive dark-themed web interface. A phone has a navigation bar at the bottom. Dialogs work with the keyboard
 
 ## Requirements
 
@@ -81,15 +83,17 @@ docker compose up -d
 
 ## Configuration
 
-Settings are available via the web UI (gear icon):
+Open **Settings** (gear icon) in the web UI:
 
 | Setting | Options | Default |
 |---------|---------|---------|
-| Download Directory | Any writable path | `SONGSFETCH_OUTPUT_DIR`, or `~/Music/SongsFetch` |
-| Preferred Source | Tidal, Spotify, Qobuz, Amazon Music, YouTube Music, Deezer, SoundCloud | Tidal |
-| Quality | Lossless (16-bit), Hi-Res (24-bit) | Lossless |
-| Embed Lyrics | On/Off | On |
-| Auto-Resample (lossless files only) | On/Off | On |
+| Download folder | Any writable path | `SONGSFETCH_OUTPUT_DIR`, or `~/Music/SongsFetch` |
+| Preferred source | Tidal, Spotify, Qobuz, Amazon Music, YouTube Music, Deezer, SoundCloud | Tidal |
+| Quality | Lossless (FLAC 16-bit), Hi-Res (FLAC 24-bit) | Lossless |
+| Embed lyrics | On/Off | On |
+| Convert lossless files (to 192 kHz / 24-bit) | On/Off | On |
+
+Settings also has the **Refresh source list** and **Check for updates** buttons.
 
 ### Environment Variables
 
@@ -134,7 +138,7 @@ Provider endpoint pools for Tidal/Qobuz/Amazon/Deezer can now be synced from the
 All provider proxy endpoints, including local fallback pools, are stored in
 `.upstream-proxy-registry.json`. Provider clients read their endpoint
 properties from that file at startup; refreshes update the file atomically and
-hot-reload the clients. The **Sync Proxies Now** button in Settings uses the
+hot-reload the clients. The **Refresh source list** button in Settings uses the
 same refresh path, and shows an error when the refresh fails.
 
 The committed file is the start copy. With `SONGSFETCH_DATA_DIR`, the app writes
@@ -236,6 +240,22 @@ Configure the external webhook payload URL as:
 | POST | `/api/proxies/dispatch` | Refresh the gateway list (same work as `/api/proxies/refresh`) |
 | POST | `/api/proxies/github-dispatch` | Trigger the GitHub sync workflow by hand |
 
+### Download Options
+
+`/api/download`, `/api/download/batch`, `/api/download/album` and `/api/download/playlist` accept an optional `options` object. Each field is optional.
+
+| Field | Values |
+|-------|--------|
+| `source` | `""` (automatic), `tidal`, `spotify`, `qobuz`, `amazon`, `youtube`, `deezer`, `soundcloud` |
+| `quality` | `LOSSLESS`, `HI_RES` |
+| `format` | `original`, `mp3` |
+| `resample` | `true`, `false` |
+| `lyrics` | `true`, `false` |
+| `cover` | `true`, `false` |
+| `details` | `true`, `false` |
+
+A wrong name or value gives status 400. When you send options, a missing `quality`, `resample` or `lyrics` comes from the settings. A missing `format` is `original`, and a missing `cover` or `details` is `true`.
+
 ## Project Structure
 
 ```
@@ -273,15 +293,19 @@ MusicSearch/
 │   ├── test_audio_format.py        # Original audio format, Opus tags
 │   ├── test_api.py                 # HTTP API, origin check, settings
 │   ├── test_links.py               # Same track on other platforms
+│   ├── test_options.py             # Download options, MP3 conversion
 │   ├── test_provider_support.py    # Providers, URL parsing, rename
 │   ├── test_queue.py               # Download queue
 │   ├── test_registry.py            # Gateway list
 │   ├── test_search.py              # Search status, retries, multilingual queries
+│   ├── download_options.test.js    # Download options dialog
 │   ├── frontend_escaping.test.js   # HTML and JavaScript escaping
+│   ├── manage_view.test.js         # Library, Analysis, Convert, History, Settings
 │   ├── preview_player.test.js      # Audio preview
 │   ├── queue_view.test.js          # Queue buttons and messages
-│   ├── resolve_view.test.js        # Resolve screen
-│   └── search_status.test.js       # "Not available" line
+│   ├── resolve_view.test.js        # Link view
+│   ├── search_status.test.js       # "Not available" line
+│   └── search_view.test.js         # Search field and result tabs
 ├── templates/
 │   └── index.html          # Web UI
 └── static/
@@ -304,7 +328,7 @@ node --test tests/*.test.js
 
 SongLink closed its public API on 31 July 2026. The app now compares the tracks itself. It accepts an equal ISRC. Without one, the title, the version, the language and the guests must agree, the artists must fit, and the length may differ by 3 seconds at most. If several versions with different singers fit, it shows no link. These rules avoid wrong songs, but they are not perfect: the same singer can record a film song in several languages.
 
-- Resolve can find Deezer, Spotify and Apple Music links. YouTube Music shows as available without a link, because the app finds the song at download time.
+- **Open link** can find Deezer, Spotify and Apple Music links. YouTube Music shows as available without a link, because the app finds the song at download time.
 - A Deezer link needs an ISRC in regions where the Deezer search is closed.
 - Tidal and Amazon Music links appear only when you paste them.
 - Amazon Music pages show no track length. The app finds no other links for these tracks, and it cannot detect a preview or a wrong YouTube video by its length.
@@ -323,7 +347,7 @@ The search page names a service when all its searches failed.
 
 Apple Music is not supported as a download source. The public iTunes API only provides 30-second preview clips; full-length tracks are FairPlay DRM-encrypted and can only be decrypted inside Apple's own authenticated clients. There is no valid approach to downloading full tracks via any public API.
 
-Apple Music search results and URL resolution continue to work for metadata. When a track is found via iTunes search or an Apple Music URL is pasted, the download will automatically fall through to the next available source. This is often a YouTube Music search by title and artist.
+Apple Music search results and links continue to work for metadata. When a track is found via iTunes search or an Apple Music URL is pasted, the download will automatically fall through to the next available source. This is often a YouTube Music search by title and artist.
 
 ## Media Server Integration
 

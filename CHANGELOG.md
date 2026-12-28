@@ -4,6 +4,9 @@
 
 ### New Features & Improvements
 
+- **New user interface (GitHub: #35)** One search field takes text and links. Results show at once on the page, in tabs for Tracks, Albums and Artists. The pages are now Search, Library, Analysis, Convert and History. The queue is a panel on the right side, and a phone has a navigation bar at the bottom. Settings has groups and help texts, and now holds Check for updates and Refresh source list (before: Sync Proxies Now). Dialogs work with the keyboard. The background photo and the old icons are gone. The colors are warm, covers are larger, and the start page shows your recent downloads.
+- **Selected files only (GitHub: #35)** Library, Analysis and Convert open the download folder automatically. Actions apply to the selected files only. Before, Convert used all loaded files. Delete and Delete originals ask first.
+- **Download options (GitHub: #2)** You can set source, quality, format (original or MP3 320 kbit/s), 192 kHz conversion, lyrics, cover art and details for one download. The normal Download button uses the settings. The download routes accept an optional `options` object. If the MP3 conversion fails, the app keeps the original file and the queue shows a note.
 - **Additional Provider Support** — Added Pandora URL/download support, Monochrome/Tidal gateway routing, and URL recognition for Monochrome and slsknet.org/slskd.net. Provider health reporting now uses the order: Tidal, Spotify, Deezer, Qobuz, Amazon, Pandora, Monochrome, slsknet.org, SoundCloud, YouTube.
 - **Provider Registry Resilience** — Provider endpoint loading now fails safely when the upstream proxy registry is unavailable or a provider has no configured endpoints. Tidal and Spotify download clients return descriptive errors instead of crashing or indexing empty endpoint pools.
 - **Provider Regression Tests** — Added focused tests for provider health ordering, Pandora/Monochrome/slsknet URL parsing, and empty Tidal endpoint handling.
