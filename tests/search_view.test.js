@@ -134,11 +134,11 @@ test("a late album answer does not fill the dialog of a newer album", async () =
     assert.strictEqual($("#detail-modal-body").innerHTML, "B");
 });
 
-test("recent downloads show each album one time, newest first, 12 at most", () => {
+test("recent downloads show each album one time, newest first, 12 at most", async () => {
     const elements = new Map();
     const $ = (s) => elements.get(s) || elements.set(s, element()).get(s);
     const context = vm.createContext({ $, esc: String, escJs: String, coverImg: () => "" });
-    vm.runInContext(["renderRecent", "setLibraryFilters"].map(extract).join("\n"), context);
+    vm.runInContext(["renderRecent", "loadRecent", "setLibraryFilters"].map(extract).join("\n"), context);
     const names = () => [...$("#recent-list").innerHTML.matchAll(/recent-name">([^<]*)/g)].map((m) => m[1]);
     const item = (artist, album, title = "t") => ({ artist, album, title });
     context.renderRecent([item("a", "x"), item("a", "x", "u"), item("b", "x"), item("a", "", "single"),
@@ -156,4 +156,9 @@ test("recent downloads show each album one time, newest first, 12 at most", () =
     context.renderRecent([]);
     assert.ok($("#recent").classList.contains("hidden"));
     assert.ok(!$("#empty-hint").classList.contains("hidden"));
+    let address;
+    context.fetch = async (url) => ({ json: async () => { address = url; return [track("a", "z")]; } });
+    await context.loadRecent();
+    assert.strictEqual(address, "/api/history/downloads?existing=1");
+    assert.deepStrictEqual(names(), ["z"]);
 });

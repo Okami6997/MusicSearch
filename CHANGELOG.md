@@ -28,6 +28,8 @@
 
 ### Bug Fixes
 
+- **Recent downloads (GitHub: #42)** The start page shows an album only if its files are in the download folder. An album stays there after a rename or a conversion that deletes the original files.
+- **Folders that start with dots** Albums such as "...And Justice for All" now show in the Library.
 - **More links open** The app opens videos, Shorts and playlists from `youtube.com` and `youtu.be`, and Spotify links with a language part such as `open.spotify.com/intl-de/...`. Before, it refused them. Album links from the address bar of YouTube Music (`/browse/...`) open too, and the album name no longer starts with "Album - ".
 - **Failed downloads (GitHub: #3)** The app starts a failed download again after 30 seconds and after 2 minutes. The queue shows the time of the next try and has a button to start a failed or cancelled download again. The error text names the reason for each source.
 - **Original audio format (GitHub: #20)** Songs from YouTube and SoundCloud keep their original stream, usually Opus or M4A. Before, the app encoded them to MP3 and then to a 192 kHz FLAC, which lost quality and made large files. The setting Auto-resample now applies to lossless files only. Files that you already have do not change, and a new download does not replace them. If the name exists, the new file gets a number.
