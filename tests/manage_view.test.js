@@ -43,7 +43,7 @@ test("delete says it for one file and them for more", async () => {
 
 test("history dates have no seconds", async () => {
     const replies = [[{ title: "t", timestamp: 1700000045 }], []];
-    const { context, $ } = load(["loadHistory", "historyFormat", "fileFormat"], {
+    const { context, $ } = load(["loadHistory", "historyFormat", "fileFormat", "fmtDate"], {
         fetch: async () => ({ json: async () => replies.shift() }), esc: String, escJs: String, emptyState: () => "",
     });
     await context.loadHistory();

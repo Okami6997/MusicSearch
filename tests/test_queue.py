@@ -54,6 +54,8 @@ class QueueTestCase(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.manager = DownloadManager()
         self.manager.auto_resample = False
+        # A refresh would replace the provider clients that a test mocks.
+        self.manager._refresh_old_sources = lambda: None
         self.manager._download = self.fake_download
         self.manager._embed = lambda *a: None
         self.lock = threading.Lock()
@@ -656,6 +658,68 @@ class TidalParallelTests(unittest.TestCase):
         self.gate.set()
         time.sleep(0.1)
         self.assertLessEqual(len(seen), 7)
+
+
+class SourceRefreshTests(unittest.TestCase):
+    def setUp(self):
+        # New provider clients must not contact a gateway.
+        patcher = patch("requests.Session.send", side_effect=requests.ConnectionError("blocked"))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.manager = DownloadManager(tempfile.mkdtemp())
+
+    def join(self):
+        if self.manager._source_refresh_thread:
+            self.manager._source_refresh_thread.join(WAIT)
+
+    def test_refreshes_only_an_old_list_and_waits_after_a_failure(self):
+        now, hour = 1_000_000, 3600
+        cases = [  # seconds later, age of the list, upstream down, fetches
+            (0, 5 * hour, False, 0),
+            (0, 7 * hour, False, 1),
+            (0, -hour, False, 1),
+            (0, 7 * hour, True, 1),
+            (29 * 60, 7 * hour, False, 0),
+            (31 * 60, 7 * hour, False, 1),
+        ]
+        for later, age, down, fetches in cases:
+            with self.subTest(later=later, age=age, down=down), \
+                    patch("backend.downloader.time.time", return_value=now + later), \
+                    patch("backend.downloader.refresh_registry",
+                          side_effect=OSError("https://secret") if down else None) as refresh, \
+                    patch.object(self.manager, "reload_provider_clients") as reload, \
+                    patch("builtins.print") as output:
+                self.manager._sources_at = now + later - age
+                self.manager._refresh_old_sources()
+                self.join()
+                self.assertEqual((refresh.call_count, reload.call_count), (fetches, 0 if down else fetches))
+                self.assertNotIn("secret", str(output.call_args_list))
+
+    def test_no_download_waits_for_the_refresh(self):
+        self.manager._sources_at = 0
+        release = threading.Event()
+        with patch("backend.downloader.refresh_registry",
+                   side_effect=lambda: release.wait(WAIT)) as refresh, \
+                patch.object(self.manager, "reload_provider_clients"):
+            self.manager._refresh_old_sources()
+            self.manager._refresh_old_sources()
+            self.assertTrue(self.manager._source_refresh_thread.is_alive())
+            release.set()
+            self.join()
+        self.assertEqual(refresh.call_count, 1)
+
+    def test_a_worker_refreshes_an_old_list_and_reloads_the_clients(self):
+        self.manager._ensure_running = lambda: None
+        self.manager._process = lambda task: None
+        self.manager.add_track(title="t")
+        self.manager._sources_at = 0
+        old = self.manager.tidal
+        with patch("backend.downloader.refresh_registry") as refresh, \
+                patch("backend.downloader.updated_at", return_value=123):
+            self.manager._worker()
+            self.join()
+        self.assertEqual((refresh.call_count, self.manager._sources_at), (1, 123))
+        self.assertIsNot(self.manager.tidal, old)
 
 
 if __name__ == "__main__":

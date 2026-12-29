@@ -88,6 +88,13 @@ class RegistryLoadTests(unittest.TestCase):
         self.assertEqual((self.urls(registry), source), (["bundled"], "cache"))
         self.fetch.assert_not_called()
 
+    def test_updated_at_is_the_newest_copy(self):
+        for bundled, volume in ((100, 200), (200, 100)):
+            self.write(self.bundled, payload(bundled, "bundled"))
+            self.write(self.writable, payload(volume, "volume"))
+
+            self.assertEqual(reg.updated_at(), 200)
+
     def test_fallbacks_come_from_bundled_copy(self):
         self.write(self.bundled, payload(time.time() - 100, "bundled", fallback="curated"))
         self.write(self.writable, payload(time.time(), "volume", fallback="outdated"))
@@ -230,26 +237,51 @@ class RegistryLoadTests(unittest.TestCase):
         self.assertEqual(self.urls(json.loads(target.read_text())["registry"]), ["remote"])
 
 
+class UpstreamAnswerTests(unittest.TestCase):
+    def test_an_answer_without_addresses_is_an_error(self):
+        with patch.object(reg.requests.Session, "get"), \
+                patch.object(reg, "_decrypt_base64_payload") as decrypt:
+            for answer in ({}, [1], {"tidal": {}}, {"fallbacks": {"tidal_post": ["curated"]}}):
+                decrypt.return_value = answer
+                with self.subTest(answer=answer), self.assertRaises(ValueError):
+                    reg._fetch_upstream_registry()
+            decrypt.return_value = {"community": {"deezer": "one"}}
+            self.assertEqual(reg._fetch_upstream_registry(), decrypt.return_value)
+
+
 class SyncScriptTests(unittest.TestCase):
-    def test_sync_script_merges_and_keeps_fallbacks(self):
+    def test_sync_script_checks_writes_and_keeps_fallbacks(self):
         spec = importlib.util.spec_from_file_location(
             "sync_upstream_proxies", REPO_ROOT / "scripts" / "sync_upstream_proxies.py")
         script = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(script)
+        url = "https://remote"
+        full = {"tidal": {"post": [url]}, "qobuz": {"dl": [url]},
+                "amazon": {"community": url}, "deezer": {"community": url}}
+        old = payload(0, "old", fallback="curated")
         with tempfile.TemporaryDirectory() as folder:
             cache_file = Path(folder) / NAME
-            cache_file.write_text(json.dumps(payload(0, "old", fallback="curated")), encoding="utf-8")
+            cache_file.write_text(json.dumps(old), encoding="utf-8")
 
             with patch.object(script, "CACHE_FILE", cache_file), \
-                    patch.object(script, "_fetch_upstream_registry",
-                                 return_value={"tidal": {"post": ["remote"]}}), \
+                    patch.object(script, "_fetch_upstream_registry") as fetch, \
                     patch("builtins.print") as output:
-                script.main()
+                for name, args, result, code in (
+                    ("down", [], OSError("offline"), 1),
+                    ("incomplete", [], {**full, "deezer": {"other": url}}, 1),
+                    ("check", ["--check"], full, 0),
+                ):
+                    with self.subTest(name):
+                        fetch.side_effect = [result]
+                        self.assertEqual(script.main(args), code)
+                        self.assertEqual(json.loads(cache_file.read_text(encoding="utf-8")), old)
+                fetch.side_effect = [full]
+                self.assertEqual(script.main([]), 0)
 
             registry = json.loads(cache_file.read_text(encoding="utf-8"))["registry"]
 
-        output.assert_any_call("SYNC_CHANGED=1")
-        self.assertEqual(registry, {"tidal": {"post": ["remote"]}, "fallbacks": {"tidal_post": ["curated"]}})
+        self.assertNotIn("https://", str(output.call_args_list))
+        self.assertEqual(registry, {**full, "fallbacks": {"tidal_post": ["curated"]}})
 
 
 if __name__ == "__main__":

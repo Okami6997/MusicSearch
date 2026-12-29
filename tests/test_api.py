@@ -1,5 +1,6 @@
 import concurrent.futures
 import importlib.util
+import json
 import os
 import tempfile
 import unittest
@@ -53,6 +54,15 @@ class UpdateCheckTests(ApiTestCase):
                 get.return_value.json.return_value = {"tag_name": tag}
                 body = self.send("GET", "/api/check-update").get_json()
                 self.assertEqual((body["current"], body["update_available"], "error" in body), (own, available, error))
+
+
+class SettingsTests(ApiTestCase):
+    def test_source_list_date_is_read_only(self):
+        with patch.object(app_module, "updated_at", return_value=123):
+            self.assertEqual(self.send("GET", "/api/settings").get_json()["source_list_updated_at"], 123)
+            self.send("POST", "/api/settings", json={"source_list_updated_at": 5})
+        with open(app_module.SETTINGS_FILE, encoding="utf-8") as fh:
+            self.assertNotIn("source_list_updated_at", json.load(fh))
 
 
 class OriginTests(ApiTestCase):

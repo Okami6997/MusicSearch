@@ -25,6 +25,13 @@ BUNDLED_CACHE_FILE = Path(__file__).resolve().parents[1] / ".upstream-proxy-regi
 _DATA_DIR = os.environ.get("SONGSFETCH_DATA_DIR")
 REGISTRY_CACHE_FILE = Path(_DATA_DIR) / BUNDLED_CACHE_FILE.name if _DATA_DIR else BUNDLED_CACHE_FILE
 REGISTRY_CACHE_TTL_SECONDS = 60 * 60
+# The override keys that hold the addresses of each main provider.
+MAIN_PROVIDERS = {
+    "tidal": ("tidal_post", "tidal_stream"),
+    "qobuz": ("qobuz_stream", "qobuz_dl", "qobuz_post"),
+    "amazon": ("amazon_api_bases",),
+    "deezer": ("deezer_api_candidates",),
+}
 
 _SEED_PARTS = [b"spotif", b"lac:co", b"mmunity:url:v1"]
 _AAD = b"spotiflac|community|url|v1"
@@ -60,7 +67,11 @@ def _fetch_upstream_registry() -> dict:
     configure_session_proxy(session)
     resp = session.get(f"{REGISTRY_GIST_URL}?t={int(time.time())}", timeout=10)
     resp.raise_for_status()
-    return _decrypt_base64_payload(resp.text)
+    registry = _decrypt_base64_payload(resp.text)
+    if not any(provider_counts(registry).values()):
+        # It must not replace a good list.
+        raise ValueError("upstream registry has no addresses")
+    return registry
 
 
 def _read_cache(path: Path) -> dict:
@@ -109,6 +120,13 @@ def _fetched_at(cache: dict, now: int) -> int:
     except (TypeError, ValueError, OverflowError):
         return 0
     return stamp if stamp <= now else 0
+
+
+def updated_at() -> int:
+    """Return the fetch time of the newest copy, or 0 when unknown."""
+    now = int(time.time())
+    copies = (_unsaved_cache, _read_cache(REGISTRY_CACHE_FILE), _read_cache(BUNDLED_CACHE_FILE))
+    return max(_fetched_at(c, now) for c in copies)
 
 
 def load_registry(force_refresh: bool = False) -> tuple[dict, str]:
@@ -171,7 +189,17 @@ def provider_overrides() -> dict:
         registry, _ = load_registry(force_refresh=False)
     except Exception:
         registry = {}
+    return _build_overrides(registry)
 
+
+def provider_counts(upstream) -> dict[str, int]:
+    """Count the addresses that the app reads from an upstream list, for each main provider."""
+    registry = {k: v for k, v in upstream.items() if k != "fallbacks"} if isinstance(upstream, dict) else {}
+    overrides = _build_overrides(registry)
+    return {name: sum(len(overrides[key]) for key in keys) for name, keys in MAIN_PROVIDERS.items()}
+
+
+def _build_overrides(registry: dict) -> dict:
     fallbacks = registry.get("fallbacks") or {}
     tidal_post = list((registry.get("tidal") or {}).get("post") or [])
     tidal_stream = list((registry.get("tidal") or {}).get("stream") or [])

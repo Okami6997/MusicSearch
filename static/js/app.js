@@ -1467,7 +1467,7 @@
                 return;
             }
             const names = { analyze: "Analyzed", resample: "Converted", resample_scheduled: "Converted on schedule", rename: "Renamed", delete: "Deleted" };
-            const date = (h) => h.timestamp ? `<span>${esc(new Date(h.timestamp * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }))}</span>` : "";
+            const date = (h) => h.timestamp ? `<span>${esc(fmtDate(h.timestamp))}</span>` : "";
             el.innerHTML = allItems.map((h) => {
                 if (h._type === "operation") {
                     const count = JSON.parse(h.files || "[]").length;
@@ -1774,6 +1774,7 @@
             $("#setting-quality").value = s.quality || "LOSSLESS";
             $("#setting-lyrics").checked = s.embed_lyrics !== false;
             $("#setting-resample").checked = s.auto_resample !== false;
+            showSourceListDate(s.source_list_updated_at);
         } catch (e) {
             toast("Could not load the settings", "error");
         }
@@ -1783,6 +1784,9 @@
         $("#update-result").textContent = "";
         openDialog(settingsModal);
     });
+    function showSourceListDate(seconds) {
+        $("#sources-updated").textContent = seconds ? `Last update: ${fmtDate(seconds)}` : "";
+    }
     $("#btn-close-settings").addEventListener("click", () => closeDialog(settingsModal));
 
     // ── Update Check ──────────────────────────────────────────
@@ -1844,6 +1848,7 @@
             const data = await resp.json();
             if (!resp.ok || data.error) throw new Error(data.error || "Could not refresh the source list");
             result.textContent = `Source list updated from ${data.registry_repo}.`;
+            showSourceListDate(data.updated_at);
         } catch (e) {
             result.textContent = e.message || "Could not refresh the source list";
         } finally {
@@ -1891,6 +1896,10 @@
         $("#resolve-results").classList.add("hidden");
         loading.classList.add("hidden");
         empty.classList.add("hidden");
+    }
+
+    function fmtDate(seconds) {
+        return new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
     }
 
     function fmtDuration(ms) {

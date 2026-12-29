@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Sync upstream SpotiFLAC proxy registry into local cache file.
+"""Get the upstream source list and check it.
 
-Updates .upstream-proxy-registry.json only when registry content changes.
-Exits with code 0 in all normal cases; prints SYNC_CHANGED=1 when changed.
+Writes it into .upstream-proxy-registry.json, or only checks it with --check.
+Exit code 1: the list does not open, cannot be decrypted, or has no addresses for a main provider.
+Prints provider names and counts only, because the workflow logs are public.
 """
 
 from __future__ import annotations
@@ -18,53 +19,33 @@ CACHE_FILE = REPO_ROOT / ".upstream-proxy-registry.json"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.upstream_proxy_registry import _fetch_upstream_registry, _merge_registries  # noqa: E402, SLF001
+from backend.upstream_proxy_registry import _fetch_upstream_registry, _merge_registries, provider_counts  # noqa: E402, SLF001
 
 
-def load_existing_registry() -> dict:
-    if not CACHE_FILE.exists():
-        return {}
+def main(argv: list[str] | None = None) -> int:
+    check_only = "--check" in (sys.argv[1:] if argv is None else argv)
     try:
-        data = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-    if isinstance(data, dict) and isinstance(data.get("registry"), dict):
-        return data["registry"]
-    # Backward-compat: if file is directly a registry object
-    if isinstance(data, dict):
-        return data
-    return {}
+        upstream = _fetch_upstream_registry()
+        counts = provider_counts(upstream)
+    except Exception as e:
+        # Only the type: the message can contain an address.
+        print(f"Could not get the source list: {type(e).__name__}")
+        return 1
 
+    for name, count in counts.items():
+        print(f"{name}: {count} addresses")
+    if not all(counts.values()):
+        print("The source list is incomplete")
+        return 1
 
-def load_existing_payload() -> dict:
-    try:
-        return json.loads(CACHE_FILE.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-
-def write_cache(registry: dict, cached: dict) -> None:
-    payload = {
-        "_fetched_at": int(time.time()),
-        "registry": _merge_registries(registry, cached.get("registry", cached)),
-    }
-    CACHE_FILE.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
-def main() -> int:
-    cached = load_existing_payload()
-    current = load_existing_registry()
-    upstream = _fetch_upstream_registry()
-    merged = _merge_registries(upstream, current)
-
-    if current == merged:
-        print("SYNC_CHANGED=0")
-        print("Proxy registry unchanged")
-        return 0
-
-    write_cache(upstream, cached)
-    print("SYNC_CHANGED=1")
-    print("Proxy registry updated")
+    if not check_only:
+        try:
+            cached = json.loads(CACHE_FILE.read_text(encoding="utf-8"))["registry"]
+        except Exception:
+            cached = {}
+        payload = {"_fetched_at": int(time.time()), "registry": _merge_registries(upstream, cached)}
+        CACHE_FILE.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print("Source list written")
     return 0
 
 
