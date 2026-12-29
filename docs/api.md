@@ -113,8 +113,8 @@ curl -X POST http://localhost:3000/api/download \
 |--------|-------|-------------|
 | GET | `/api/settings` | Gives the settings. |
 | POST | `/api/settings` | Changes `output_dir`, `preferred_source`, `quality`, `embed_lyrics` or `auto_resample`. |
-| GET | `/api/health` | Health check. |
-| GET | `/api/check-update` | Compares an installed `songsfetch` package with PyPI. |
+| GET | `/api/health` | Health check. Gives `status` and `version`. `version` comes from `version.txt`, or is `unknown`. |
+| GET | `/api/check-update` | Compares the version with the newest GitHub release. Gives `current`, `latest`, `update_available`, `published_at` and `url`. On a failure, gives `current`, `update_available: false` and `error`. |
 | POST | `/api/proxies/refresh` | Updates the [source list](source-list.md). |
 | POST | `/api/proxies/dispatch` | Same as `/api/proxies/refresh`. |
 | POST | `/api/proxies/github-dispatch` | Starts the GitHub workflow that updates the source list. |

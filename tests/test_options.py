@@ -355,7 +355,7 @@ class RealConvertTests(OptionsTestCase):
                            check=True, timeout=60)
             out = convert_to_mp3(source)
             audio = MP3(out)
-            self.assertEqual(audio.info.bitrate, 320000, ext)
+            self.assertEqual(round(audio.info.bitrate / 1000), 320, ext)  # 44.1 kHz gives 320001
             self.assertEqual((str(audio["TIT2"]), str(audio["TPE1"])), ("Get Lucky", "Daft Punk"), ext)
             self.assertEqual(os.listdir(self.tmp), [os.path.basename(out)], ext)
             os.remove(out)

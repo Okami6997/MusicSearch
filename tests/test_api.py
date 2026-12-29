@@ -35,6 +35,26 @@ class ApiTestCase(unittest.TestCase):
         )
 
 
+class UpdateCheckTests(ApiTestCase):
+    def test_compares_the_newest_release_with_the_own_version(self):
+        offline = OSError("offline")
+        cases = [  # own version, release tag or failure, update_available, has an error
+            ("1.9.0", "v1.10.0", True, False),
+            ("1.10.0", "v1.9.0", False, False),
+            ("1.5.0", "v1.5.0", False, False),
+            ("1.5.0", "latest", False, True),
+            ("1.5.0", offline, False, True),
+            ("unknown", "v1.5.0", False, True),
+        ]
+        for own, tag, available, error in cases:
+            with self.subTest(own=own, tag=tag), patch.object(app_module, "VERSION", own), \
+                    patch.object(app_module.http_requests, "get") as get:
+                get.side_effect = tag if tag is offline else None
+                get.return_value.json.return_value = {"tag_name": tag}
+                body = self.send("GET", "/api/check-update").get_json()
+                self.assertEqual((body["current"], body["update_available"], "error" in body), (own, available, error))
+
+
 class OriginTests(ApiTestCase):
     def post(self, origin=None, host=HOST, headers=None):
         headers = dict(headers or {})

@@ -1,0 +1,40 @@
+name: Tests
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: musicsearch:test
+          cache-from: type=gha,scope=test
+          # A pull request from a fork may not be allowed to write the cache.
+          cache-to: type=gha,scope=test,mode=max,ignore-error=true
+
+      - name: Run the Python tests in the image
+        run: docker run --rm --network none musicsearch:test python -m unittest discover -s tests
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run the browser tests
+        run: node --test tests/*.test.js

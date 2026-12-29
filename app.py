@@ -11,7 +11,6 @@ try:
 except Exception:
     _async_mode = "threading"
 
-import importlib.metadata
 import hmac
 import hashlib
 import json
@@ -42,6 +41,25 @@ from backend import analysis, resample, filemanager, history, tidal
 # If shell proxy variables point to an unavailable localhost proxy,
 # clear them so requests can use direct connections.
 disable_unreachable_local_proxies()
+
+RELEASE_URL = "https://api.github.com/repos/Okami6997/MusicSearch/releases/latest"
+
+
+def _version_numbers(text: str) -> tuple[int, ...] | None:
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", text)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def _read_version() -> str:
+    try:
+        with open(os.path.join(os.path.dirname(__file__), "version.txt"), encoding="utf-8") as fh:
+            version = fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return "unknown"
+    return version if _version_numbers(version) else "unknown"
+
+
+VERSION = _read_version()
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.urandom(32).hex()
@@ -1890,16 +1908,27 @@ def history_operations_clear():
 
 
 def _check_for_updates():
-    package_name = "songsfetch"
+    result = {"current": VERSION, "update_available": False}
+    current = _version_numbers(VERSION)
+    if not current:
+        return {**result, "error": "This copy has no version number."}
     try:
-        current_version = importlib.metadata.version(package_name)
-        resp = http_requests.get(f"https://pypi.org/pypi/{package_name}/json", timeout=2)
-        if resp.status_code == 200:
-            latest_version = resp.json()["info"]["version"]
-            return {"current": current_version, "latest": latest_version, "update_available": current_version != latest_version}
+        resp = http_requests.get(RELEASE_URL, timeout=5)
+        resp.raise_for_status()
+        release = resp.json()
+        tag = str(release["tag_name"])
     except Exception:
-        pass
-    return {"update_available": False}
+        return {**result, "error": "GitHub gave no release information."}
+    latest = _version_numbers(tag)
+    if not latest:
+        return {**result, "error": "The newest release has no version number."}
+    return {
+        "current": VERSION,
+        "latest": tag.removeprefix("v"),
+        "update_available": latest > current,
+        "published_at": release.get("published_at"),
+        "url": release.get("html_url"),
+    }
 
 
 @app.route("/api/check-update", methods=["GET"])
@@ -2159,7 +2188,7 @@ def update_settings():
 
 @app.route("/api/health", methods=["GET"])
 def health():
-    return jsonify({"status": "ok", "version": "1.0.0"})
+    return jsonify({"status": "ok", "version": VERSION})
 
 
 # ── WebSocket ────────────────────────────────────────────────
