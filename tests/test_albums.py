@@ -7,28 +7,25 @@ import requests
 from backend import tidal
 from backend.amazon import AmazonDownloader
 from backend.youtube import YouTubeDownloader
+from helpers import TestCase, fake_response
 
 ROW_KEYS = {"title", "artist", "album", "cover_url", "duration_ms", "track_number",
             "total_tracks", "disc_number", "year", "isrc", "url", "source"}
 
 
-class PageTestCase(unittest.TestCase):
+class PageTestCase(TestCase):
     def setUp(self):
         self.page, self.status, self.urls = "", 200, []
 
         def send(session, request, **kwargs):
             self.urls.append(request.url)
             self.assertEqual(kwargs["timeout"], 15)
-            response = requests.Response()
-            response.status_code, response.url = self.status, request.url
-            response._content = self.page.encode()
+            response = fake_response(self.page, self.status, request.url)
             # What requests assumes for text/html without a charset.
             response.encoding = "ISO-8859-1"
             return response
 
-        patcher = patch.object(requests.Session, "send", send)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.start_object(requests.Session, "send", send)
 
 
 def tidal_page(rows, ids=None):
@@ -132,7 +129,7 @@ class TidalAlbumTests(PageTestCase):
 
     def test_id_that_is_not_a_number(self):
         for fetch in (tidal.fetch_album_tracks, tidal.fetch_track_metadata):
-            with self.assertRaises(ValueError):
+            with self.subTest(fetch.__name__), self.assertRaises(ValueError):
                 fetch("7/../x")
         self.assertEqual(self.urls, [])
 
@@ -182,9 +179,7 @@ class AmazonTests(PageTestCase):
     def setUp(self):
         super().setUp()
         # The constructor loads a proxy list, which is not part of these tests.
-        patcher = patch("backend.amazon.provider_overrides", return_value={})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.start("backend.amazon.provider_overrides", return_value={})
 
     ROWS = (amazon_row("B000000002", 1, "Don&#39;t &quot;Stop&quot; &amp;amp;", "X &amp; Y"),
             amazon_row("B000000001", 2, "तुम ही हो", "अरिजीत"),
@@ -222,15 +217,21 @@ class AmazonTests(PageTestCase):
         self.page = amazon_album(self.ROWS[2], amazon_row("B000000004", 1, "b", "Z"))
         self.assertEqual([t["disc_number"] for t in AmazonDownloader().expand_album("B0ALBUM000")], [1, 2])
 
-    def test_amazon_hosts(self):
+    def test_only_amazon_hosts_are_asked(self):
         self.page = amazon_album(*self.ROWS)
         hosts = ["music.amazon." + tld for tld in
                  "com in co.uk de fr it es ca co.jp com.au com.br com.mx".split()]
-        others = ["music.amazon.xyz", "music.amazon.co", "music.amazon.com.evil"]
-        for host in hosts + others:
-            AmazonDownloader().expand_album(f"https://{host}/albums/B0ALBUM000")
-        self.assertEqual(self.urls, [f"https://{h}/embed/B0ALBUM000"
-                                     for h in hosts + ["music.amazon.com"] * len(others)])
+        cases = [(f"https://{host}/albums/B0ALBUM000", host) for host in hosts]
+        # Everything else goes to the .com host.
+        cases += [(url, "music.amazon.com") for url in (
+            "https://music.amazon.xyz/albums/B0ALBUM000", "https://music.amazon.co/albums/B0ALBUM000",
+            "https://music.amazon.com.evil/albums/B0ALBUM000",
+            "https://music.amazon.evil.test/albums/B0ALBUM000", "B0ALBUM000")]
+        for url, host in cases:
+            with self.subTest(url):
+                AmazonDownloader().expand_album(url)
+                self.assertEqual(self.urls[-1], f"https://{host}/embed/B0ALBUM000")
+        self.assertEqual(len(self.urls), len(cases))
 
     def test_page_of_another_type(self):
         self.page = amazon_album(*self.ROWS).replace('value="album"', 'value="playlist"')
@@ -240,14 +241,9 @@ class AmazonTests(PageTestCase):
     def test_cover_without_size_part(self):
         for src, cover in (("https://img/I/51FQ9R9IHkL._SY240_.jpg", "https://img/I/51FQ9R9IHkL.jpg"),
                            ("https://img/I/41h-NDU_hVL.jpg", "https://img/I/41h-NDU_hVL.jpg")):
-            self.page = amazon_album(*self.ROWS).replace("https://img/c.jpg", src)
-            self.assertEqual(AmazonDownloader().expand_album("B0ALBUM000")[0]["cover_url"], cover)
-
-    def test_other_hosts_are_not_asked(self):
-        self.page = amazon_album(*self.ROWS)
-        for url in ("https://music.amazon.evil.test/albums/B0ALBUM000", "B0ALBUM000"):
-            AmazonDownloader().expand_album(url)
-        self.assertEqual(self.urls, ["https://music.amazon.com/embed/B0ALBUM000"] * 2)
+            with self.subTest(src=src):
+                self.page = amazon_album(*self.ROWS).replace("https://img/c.jpg", src)
+                self.assertEqual(AmazonDownloader().expand_album("B0ALBUM000")[0]["cover_url"], cover)
 
     def test_unusable_album_pages(self):
         pages = {
@@ -277,17 +273,19 @@ class AmazonTests(PageTestCase):
         self.assertEqual(self.urls, ["https://music.amazon.com/embed/B000000001"])
 
     def test_unusable_track_pages(self):
-        for page in ("<html></html>", amazon_album(*self.ROWS),
-                     '<input id="TYPE" type="hidden" value="track">'):
-            self.page = page
-            with self.assertRaisesRegex(ValueError, "Amazon"):
-                AmazonDownloader().fetch_track_metadata("B000000001")
+        for name, page in (("no data", "<html></html>"), ("album page", amazon_album(*self.ROWS)),
+                           ("no title", '<input id="TYPE" type="hidden" value="track">')):
+            with self.subTest(name):
+                self.page = page
+                with self.assertRaisesRegex(ValueError, "Amazon"):
+                    AmazonDownloader().fetch_track_metadata("B000000001")
 
     def test_unknown_asin(self):
         self.status = 404
         for call in (AmazonDownloader().expand_album, AmazonDownloader().fetch_track_metadata):
-            with self.assertRaises(requests.HTTPError):
+            with self.subTest(call.__name__), self.assertRaises(requests.HTTPError):
                 call("B000000001")
+        self.assertEqual(self.urls, ["https://music.amazon.com/embed/B000000001"] * 2)
 
 
 class YouTubeTests(unittest.TestCase):
@@ -298,8 +296,9 @@ class YouTubeTests(unittest.TestCase):
             for link, path in (("https://www.youtube.com/playlist?si=1&list=PL-a", "playlist?list=PL-a"),
                                ("https://music.youtube.com/browse/MPREb_a?si=1", "browse/MPREb_a"),
                                ("https://x.test/?u=youtube.com/playlist&list=OLAK5", "playlist?list=OLAK5")):
-                self.assertEqual(YouTubeDownloader().expand_album(link)[0]["album"], "A")
-                self.assertEqual(extract.call_args.args[0], f"https://music.youtube.com/{path}")
+                with self.subTest(link):
+                    self.assertEqual(YouTubeDownloader().expand_album(link)[0]["album"], "A")
+                    self.assertEqual(extract.call_args.args[0], f"https://music.youtube.com/{path}")
             # yt-dlp must follow a /browse/ link to its playlist.
             self.assertEqual(ytdl.call_args.args[0]["extract_flat"], "in_playlist")
             with self.assertRaises(ValueError):

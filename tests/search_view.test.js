@@ -2,47 +2,21 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
-
-const APP_JS = process.env.APP_JS || path.join(__dirname, "..", "static", "js", "app.js");
-const SOURCE = fs.readFileSync(APP_JS, "utf8");
-const extract = (name) => SOURCE.match(new RegExp(
-    `^    (?:async )?function ${name}\\([\\s\\S]*?^    \\}$`, "m"))[0];
-const line = (start) => SOURCE.split("\n").find((l) => l.startsWith(`    ${start}`));
-
-function element() {
-    const classes = new Set();
-    return {
-        innerHTML: "", textContent: "", disabled: false,
-        setAttribute() {}, insertAdjacentHTML(_, html) { this.innerHTML += html; },
-        classList: {
-            add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c),
-            toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)),
-        },
-    };
-}
+const helpers = require("./helpers");
 
 function load() {
-    const elements = new Map();
-    const $ = (selector) => {
-        if (!elements.has(selector)) elements.set(selector, element());
-        return elements.get(selector);
-    };
     const state = { stops: 0, more: null };
-    const context = vm.createContext({
-        $, hideAll() {}, _renderUnavailable() {}, _isSectionEnabled: () => true,
-        _applyServiceFiltersToItems: (items) => items,
+    const app = helpers.load(["_dedupeKey", "_mergeUnique", "_applyPartialResults", "_visibleResults", "_resetResultRows",
+        "_renderResults", "_plural", "_linkIn", "_isLink"], {
+        _renderUnavailable() {}, _isSectionEnabled: () => true, _applyServiceFiltersToItems: (items) => items,
         _stopPreview() { state.stops++; }, _watchSentinel: (_, fn) => { state.more = fn; }, _unwatchSentinel() { state.more = null; },
         _renderTrackRow: (t) => `[${t.title}]`, _renderArtistRow: (a) => `[${a.name}]`, _renderAlbumRow: (a) => `[${a.title}]`,
         RESULT_PAGE_SIZE: 50, RESULT_KINDS: ["tracks", "artists", "albums"], _resultTab: "tracks",
         _resultLimit: 50, _resultDrawn: 0, _searching: true, _latestSearchPayload: null,
     });
-    vm.runInContext(["_dedupeKey", "_mergeUnique", "_applyPartialResults", "_visibleResults", "_resetResultRows",
-        "_renderResults", "_plural", "_linkIn"].map(extract).join("\n") + "\n" + line("const _isLink"), context);
-    const rows = () => ($("#tracks-list").innerHTML.match(/\[[^\]]*\]/g) || []).length;
-    return { context, $, state, rows, send: (section, data) => context._applyPartialResults({ section, data }) };
+    const rows = () => (app.$("#tracks-list").innerHTML.match(/\[[^\]]*\]/g) || []).length;
+    return { ...app, state, rows, send: (section, data) => app.context._applyPartialResults({ section, data }) };
 }
 
 const tracks = (from, count) => Array.from({ length: count }, (_, i) => ({ id: from + i, title: `t${from + i}` }));
@@ -101,30 +75,23 @@ test("a link that fails shows the reason in the page, without a message", async 
     for (const [first, second] of [[{ error: "This link is not from a supported service." }],
         [{ parsed: { type: "playlist" } }, { error: "Could not open this Spotify playlist." }]]) {
         const replies = [first, second];
-        const elements = new Map();
-        const $ = (s) => elements.get(s) || elements.set(s, element()).get(s);
-        const context = vm.createContext({
-            $, searchInput: { value: "https://x.test" }, loading: element(), empty: element(), esc: String,
+        const { context, $ } = helpers.load(["doResolve", "showFailure", "_linkIn"], {
+            searchInput: { value: "https://x.test" }, loading: helpers.fakeElement(), empty: helpers.fakeElement(),
             _searchSeq: 0, _searching: false, _latestSearchPayload: null, _resetResultRows() {},
-            showLoading() {}, hideAll() {}, toast() { assert.fail("a second message"); },
+            showLoading() {}, toast() { assert.fail("a second message"); },
             fetch: async () => ({ json: async () => replies.shift() }),
         });
-        vm.runInContext(["doResolve", "showFailure", "_linkIn"].map(extract).join("\n"), context);
         await context.doResolve();
         assert.ok($("#resolve-results").innerHTML.includes((second || first).error));
     }
 });
 
 test("a late album answer does not fill the dialog of a newer album", async () => {
-    const elements = new Map();
-    const $ = (s) => elements.get(s) || elements.set(s, element()).get(s);
     const answers = [];
-    const context = vm.createContext({
-        $, window: {}, URLSearchParams, NO_COVER: "", _detailSeq: 0, _stopPreview() {}, openDialog() {}, escJs: String,
-        esc: String, toast() {}, _collectionActions: (items) => items[0], renderExpandItems: () => "",
+    const { context, $ } = helpers.load(["window.sfOpenDetailModal"], {
+        _detailSeq: 0, _collectionActions: (items) => items[0], renderExpandItems: () => "",
         fetch: () => new Promise((resolve) => answers.push((name) => resolve({ json: async () => ({ items: [name] }) }))),
     });
-    vm.runInContext(SOURCE.match(/^    window\.sfOpenDetailModal = [\s\S]*?^    \};$/m)[0], context);
     const a = context.window.sfOpenDetailModal("album", "1", "qobuz");
     const b = context.window.sfOpenDetailModal("album", "2", "qobuz");
     answers[1]("B");
@@ -135,10 +102,7 @@ test("a late album answer does not fill the dialog of a newer album", async () =
 });
 
 test("recent downloads show each album one time, newest first, 12 at most", async () => {
-    const elements = new Map();
-    const $ = (s) => elements.get(s) || elements.set(s, element()).get(s);
-    const context = vm.createContext({ $, esc: String, escJs: String, coverImg: () => "" });
-    vm.runInContext(["renderRecent", "loadRecent", "setLibraryFilters"].map(extract).join("\n"), context);
+    const { context, $ } = helpers.load(["renderRecent", "loadRecent", "setLibraryFilters"], { coverImg: () => "" });
     const names = () => [...$("#recent-list").innerHTML.matchAll(/recent-name">([^<]*)/g)].map((m) => m[1]);
     const item = (artist, album, title = "t") => ({ artist, album, title });
     context.renderRecent([item("a", "x"), item("a", "x", "u"), item("b", "x"), item("a", "", "single"),
@@ -149,7 +113,7 @@ test("recent downloads show each album one time, newest first, 12 at most", asyn
     const track = (artist, album) => ({ artist, album, cover_url: album });
     context.renderRecent([track("a, guest", "x"), track("a", "x"), track("b", "y"), track("c", "y")]);
     assert.deepStrictEqual([...$("#recent-list").innerHTML.matchAll(/sfShowInLibrary\(([^)]*)\)[^]*?recent-artist">([^<]*)/g)].map((m) => m.slice(1)),
-        [["'a','x','undefined'", "a"], ["'','y','undefined'", "Various artists"]]);
+        [["'a','x',''", "a"], ["'','y',''", "Various artists"]]);
     Object.assign(context, { FILE_SEARCH_FIELDS: { artist: "#artist", album: "#album" }, fileState: {} });
     context.setLibraryFilters({ artist: "", album: "y" });
     assert.deepStrictEqual(JSON.parse(JSON.stringify(context.fileState.files)), { criteria: { album: "y" }, stale: true });

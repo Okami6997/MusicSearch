@@ -61,7 +61,7 @@
 - [x] Make search failures visible and stable: status of each source, retries, next Tidal gateway, ISRC search, multilingual tests (GitHub: #27).
 - [x] Keep the original audio stream of YouTube and SoundCloud, without a second encoding (GitHub: #20). Real upscaling to lossless is not possible.
 - [x] Replace SongLink, which closed its public API: own track matching, Tidal and Amazon albums from public pages (GitHub: #33).
-- [ ] Consolidate the tests. Each browser test file has its own code to load `app.js` and its own page stubs, and the Python test files repeat their setup. Move this code to one shared helper for each language, merge tests that check the same behaviour, and make sure that the suite still finds the same faults.
+- [x] Consolidate the tests: shared helpers for the Python and the browser tests, and tables for tests of the same behaviour.
 - [x] Open links from `youtube.com` and `youtu.be`, and Spotify links with a language part (for example `open.spotify.com/intl-de/track/...`).
 - [ ] Repair the Amazon Music search. Amazon removed the `csrf` field from its public `config.json`.
 - [ ] Integrate with Spotify API for metadata retrieval

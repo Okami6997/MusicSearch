@@ -2,64 +2,20 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
+const helpers = require("./helpers");
 
-const APP_JS = process.env.APP_JS || path.join(__dirname, "..", "static", "js", "app.js");
-const SOURCE = fs.readFileSync(APP_JS, "utf8");
-
-// Every function in the app.js IIFE starts and ends at an indent of four spaces.
-function extract(name, optional) {
-    const match = SOURCE.match(new RegExp(
-        `^    (?:(?:async )?function ${name}\\(|window\\.${name} = (?:async )?function)[^\\n]*\\n[\\s\\S]*?^    \\};?$`, "m"));
-    if (!match && !optional) assert.fail(`function "${name}" was not found in ${APP_JS}`);
-    return match ? match[0] : "";
-}
-
-const HELPERS = ["esc", "escJs", "serviceBadge", "fmtDuration", "fmtSize", "previewBtn",
+const HELPERS = ["serviceBadge", "fmtDuration", "fmtSize", "previewBtn",
     "coverImg", "_plural", "_optionsBtn", "_trackButtons"];
 const FILES = ["renderFileRow", "renderFileMetaSummary", "fileFormat", "emptyState"];
 const QUEUE = ["renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText"];
 const FOLDERS = { files: { input: "#files-path", list: "#files-list" }, analysis: { input: "#analysis-path", list: "#analysis-files" }, resample: { input: "#resample-dir", list: "#resample-files" } };
 
-function load(names, globals = {}) {
-    const elements = new Map();
-    const element = () => ({
-        innerHTML: "", value: "", style: {}, dataset: {},
-        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-        insertAdjacentHTML(_, html) { this.innerHTML += html; },
-        addEventListener() {}, querySelectorAll: () => [], remove() {},
-    });
-    const $ = (selector) => {
-        if (!elements.has(selector)) elements.set(selector, element());
-        return elements.get(selector);
-    };
-    const document = {
-        body: { style: {} },
-        createElement: () => ({
-            set textContent(v) { this.text = v == null ? "" : String(v); },
-            get innerHTML() {
-                return this.text.replace(/&/g, "&amp;").replace(/</g, "&lt;")
-                    .replace(/>/g, "&gt;").replace(/\u00a0/g, "&nbsp;");
-            },
-        }),
-    };
-    const context = vm.createContext({
-        $, $$: () => [], document, window: {}, URL, URLSearchParams,
-        toast(message) { throw new Error(`toast: ${message}`); },
-        NO_COVER: "data:,", _stopPreview() {},
-        hideAll() {}, updateFileButtonStates() {}, _watchSentinel() {}, _unwatchSentinel() {}, openDialog() {},
-        ...globals,
-    });
-    const code = [
-        ...HELPERS.map((n) => extract(n)),
-        extract("escAttr", true), extract("jsNum", true),
-        ...names.map((n) => extract(n)),
-    ].join("\n");
-    vm.runInContext(code, context);
-    return { run: (expr) => vm.runInContext(expr, context), context, $ };
-}
+// A toast here means an error that a renderer caught.
+const load = (names, globals = {}) => helpers.load([...HELPERS, ...names], {
+    toast(message) { throw new Error(`toast: ${message}`); },
+    ...globals,
+});
 
 const ENTITIES = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&nbsp;": "\u00a0" };
 const decode = (s) => s.replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (e) => ENTITIES[e]);
@@ -214,7 +170,7 @@ const clean = (html, where) => {
 test("synchronous renderers escape every field", () => {
     const app = load(["_renderTrackRow", "_renderArtistRow", "_renderAlbumRow", "renderExpandItems", "_renderAlbumTrackRow",
         ...FILES, "renderAnalysisResults", "resultTable", "renderResampleResults", "renderResampleSchedules",
-        ...QUEUE, "renderProviderHealth", "formatRetryAfter", "jsNum", "renderRecent"]);
+        ...QUEUE, "renderProviderHealth", "formatRetryAfter", "renderRecent"]);
     const c = app.context;
     const all = (keys) => Object.fromEntries(keys.split(" ").map((k) => [k, EVIL]));
     const t = all("url isrc title artist album cover_url year duration_ms track_number total_tracks disc_number preview_url service sample_rate bit_depth hires");
@@ -282,7 +238,7 @@ test("link views and file lists escape every field", () => {
 });
 
 test("detail modal escapes the error text", async () => {
-    const app = load(["sfOpenDetailModal"], {
+    const app = load(["window.sfOpenDetailModal"], {
         _detailSeq: 0,
         fetch: async () => ({ json: async () => ({ error: EVIL }) }),
         toast() {},
@@ -301,11 +257,11 @@ test("renderers that fetch escape every field", async () => {
         "/api/history/downloads": [all("cover_url title url artist source path quality format")],
         "/api/history/operations": [{ operation: EVIL, details: EVIL, files: "[]" }],
     };
-    const app = load(["sfShowFileMeta", "previewRename", "loadFolder", "loadFolderPage", "addAudioInfo", "showFiles",
+    const app = load(["window.sfShowFileMeta", "previewRename", "loadFolder", "loadFolderPage", "addAudioInfo", "showFiles",
         ...FILES, "loadHistory", "historyFormat", "fmtDate"], {
         fetch: async (url) => ({ json: async () => replies[url.split("?")[0]] }),
         getSelectedFiles: () => ["f"], updateSelection() {},
-        folders: FOLDERS, fileState: { resample: {} }, URLSearchParams,
+        folders: FOLDERS, fileState: { resample: {} },
     });
     app.$("#resample-dir").value = "d";
     await app.run("window.sfShowFileMeta('p')");

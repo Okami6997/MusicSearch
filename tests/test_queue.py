@@ -1,7 +1,6 @@
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -11,6 +10,7 @@ import requests
 
 from backend.downloader import DownloadManager, DownloadStatus, DownloadTask
 from backend.tidal import TidalDownloader
+from helpers import TestCase, fake_response, run_in_threads
 
 WAIT = 3
 
@@ -45,13 +45,13 @@ running.wait(5)
 '''
 
 
-class QueueTestCase(unittest.TestCase):
+class QueueTestCase(TestCase):
+    """A manager with real worker threads. Only the download itself is fake."""
+
     def setUp(self):
         for target in ("backend.downloader.add_download", "backend.downloader.traceback.print_exc",
                        "builtins.print"):
-            patcher = patch(target)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.start(target)
         self.manager = DownloadManager()
         self.manager.auto_resample = False
         # A refresh would replace the provider clients that a test mocks.
@@ -100,6 +100,13 @@ class QueueTestCase(unittest.TestCase):
             with self.lock:
                 self.active -= 1
 
+    def block_the_only_worker(self):
+        """Task "x" holds the one worker until release("x"): later tasks stay queued."""
+        self.manager._max_workers = 1
+        self.hold("x")
+        self.add("x")
+        self.wait_started("x")
+
     def add(self, name, **kwargs):
         return self.manager.add_track(title=name, **kwargs)
 
@@ -112,6 +119,12 @@ class QueueTestCase(unittest.TestCase):
 
     def status(self, task_id):
         return self.manager.tasks[task_id].status
+
+    def wait_until(self, condition):
+        deadline = time.time() + WAIT
+        while not condition() and time.time() < deadline:
+            time.sleep(0.005)
+        self.assertTrue(condition())
 
     def assert_status(self, task_id, expected):
         deadline = time.time() + WAIT
@@ -144,10 +157,7 @@ class BatchTests(QueueTestCase):
         self.assert_status(c, DownloadStatus.COMPLETED)
 
     def test_cancel_first_sequence(self):
-        self.manager._max_workers = 1
-        self.hold("x")
-        self.add("x")
-        self.wait_started("x")
+        self.block_the_only_worker()
         a, b = self.add_batch("a", "b")
         self.manager.cancel_task(a)
         self.release("x")
@@ -155,10 +165,7 @@ class BatchTests(QueueTestCase):
         self.assert_status(b, DownloadStatus.COMPLETED)
 
     def test_cancelling_the_blocker_flushes_finished_tasks(self):
-        self.manager._max_workers = 1
-        self.hold("x")
-        self.add("x")
-        self.wait_started("x")
+        self.block_the_only_worker()
         a = self.add("a", batch_id="b", batch_seq=0)
         b = self.add("b", batch_id="b", batch_seq=1)
         task = self.manager.tasks[b]
@@ -209,9 +216,7 @@ class BatchTests(QueueTestCase):
         self.hold("a")
         a, b = self.add_batch("a", "b")
         self.wait_started("a", "b")
-        deadline = time.time() + WAIT
-        while not self.manager._batch_buffer.get("b") and time.time() < deadline:
-            time.sleep(0.005)
+        self.wait_until(lambda: self.manager._batch_buffer.get("b"))
         self.manager.cancel_task(a)
         self.release("a")
         self.assert_status(a, DownloadStatus.CANCELLED)
@@ -229,16 +234,12 @@ class BatchTests(QueueTestCase):
 
         self.manager.on_progress = on_progress
         self.add_batch("a", "b")
-        deadline = time.time() + WAIT
-        while len(free) < 2 and time.time() < deadline:
-            time.sleep(0.005)
+        self.wait_until(lambda: len(free) >= 2)
         self.assertEqual(free, [True, True])
 
     def test_cancel_in_progress_callback_is_not_a_source_failure(self):
         del self.manager._download
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.manager.output_dir = directory.name
+        self.manager.output_dir = self.temp_dir()
         running, gate = threading.Event(), threading.Event()
         tried = []
 
@@ -270,29 +271,25 @@ class BatchTests(QueueTestCase):
 class SourceOrderTests(QueueTestCase):
     LINKS = {"tidal_url": "t", "spotify_url": "s", "youtube_url": "y", "soundcloud_url": "c"}
 
-    def order(self, *cooling, preferred="tidal", links=LINKS):
-        for name in cooling:
-            self.manager._source_backoff_until[name] = time.time() + 60
-        self.manager.preferred_source = preferred
+    def test_a_source_in_cooldown_goes_back(self):
+        cases = [  # name, preferred, in cooldown, links, order
+            ("preferred tidal", "tidal", ["tidal"], self.LINKS, ["Spotify", "SoundCloud", "YouTube", "Tidal"]),
+            ("preferred is first among cooled down", "tidal", ["tidal", "spotify"], self.LINKS,
+             ["SoundCloud", "YouTube", "Tidal", "Spotify"]),
+            ("preferred youtube", "youtube", ["youtube"], self.LINKS,
+             ["Tidal", "Spotify", "SoundCloud", "YouTube"]),
+            ("preferred soundcloud", "soundcloud", ["youtube", "soundcloud"], self.LINKS,
+             ["Tidal", "Spotify", "YouTube", "SoundCloud"]),
+            ("soundcloud link only", "soundcloud", ["youtube", "soundcloud"], {"soundcloud_url": "c"},
+             ["YouTube", "SoundCloud"]),
+            ("youtube alone is still tried", "youtube", ["youtube"], {}, ["YouTube"]),
+        ]
         task = DownloadTask(title="a", artist="b")
-        return [n for n, _ in self.manager._ordered_sources(links, "", task)]
-
-    def test_preferred_youtube_or_soundcloud_in_cooldown_is_not_first(self):
-        self.assertEqual(self.order("youtube", preferred="youtube"),
-                         ["Tidal", "Spotify", "SoundCloud", "YouTube"])
-        self.assertEqual(self.order("soundcloud", preferred="soundcloud"),
-                         ["Tidal", "Spotify", "YouTube", "SoundCloud"])
-        self.assertEqual(self.order("soundcloud", preferred="soundcloud", links={"soundcloud_url": "c"}),
-                         ["YouTube", "SoundCloud"])
-
-    def test_youtube_in_cooldown_is_still_tried_when_alone(self):
-        self.assertEqual(self.order("youtube", preferred="youtube", links={}), ["YouTube"])
-
-    def test_preferred_in_cooldown_goes_last(self):
-        self.assertEqual(self.order("tidal"), ["Spotify", "SoundCloud", "YouTube", "Tidal"])
-
-    def test_preferred_is_first_among_cooled_down(self):
-        self.assertEqual(self.order("tidal", "spotify"), ["SoundCloud", "YouTube", "Tidal", "Spotify"])
+        for name, preferred, cooling, links, expected in cases:
+            with self.subTest(name):
+                self.manager._source_backoff_until = {source: time.time() + 60 for source in cooling}
+                self.manager.preferred_source = preferred
+                self.assertEqual([n for n, _ in self.manager._ordered_sources(links, "", task)], expected)
 
 
 class RetryTests(QueueTestCase):
@@ -301,15 +298,7 @@ class RetryTests(QueueTestCase):
         self.delays((0.01, 0.01))
 
     def delays(self, values):
-        patcher = patch("backend.downloader.RETRY_DELAYS", values)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def wait_until(self, condition):
-        deadline = time.time() + WAIT
-        while not condition() and time.time() < deadline:
-            time.sleep(0.005)
-        self.assertTrue(condition())
+        self.start("backend.downloader.RETRY_DELAYS", values)
 
     def test_failed_download_starts_again_two_times(self):
         self.failing.add("a")
@@ -423,10 +412,7 @@ class RetryTests(QueueTestCase):
         self.assert_status(a, DownloadStatus.COMPLETED)
 
     def test_download_that_was_cancelled_in_the_queue_can_start_again(self):
-        self.manager._max_workers = 1
-        self.hold("x")
-        self.add("x")
-        self.wait_started("x")
+        self.block_the_only_worker()
         a = self.add("a")
         self.manager.cancel_task(a)
         self.assertTrue(self.manager.retry_task(a))
@@ -478,10 +464,7 @@ class RetryTests(QueueTestCase):
         self.assertEqual((self.calls, self.manager._cancelled_ids), (["a"], set()))
 
     def test_retry_while_a_queued_track_leaves_its_album(self):
-        self.manager._max_workers = 1
-        self.hold("x")
-        self.add("x")
-        self.wait_started("x")
+        self.block_the_only_worker()
         a, b = self.add_batch("a", "b")
         self.manager._batch_buffer["b"] = {1: (self.manager.tasks[b], False)}
         self.manager.tasks[b].status = DownloadStatus.EMBEDDING
@@ -501,7 +484,7 @@ class RetryTests(QueueTestCase):
                 raise error
             return run
 
-        manager = DownloadManager(tempfile.mkdtemp())
+        manager = DownloadManager(self.temp_dir())
         manager._ordered_sources = lambda *a: [
             ("Tidal", fail(requests.Timeout("https://host.example/?key=1"))), ("Deezer", fail(ValueError(" "))),
             ("YouTube", fail(ValueError("proxy: 403 Forbidden for url: https://gw.example/d; end\nTraceback"))),
@@ -548,16 +531,13 @@ class WorkerTests(QueueTestCase):
 
         self.manager._process = process
         ids = [self.add("a"), self.add("b")]
-        deadline = time.time() + WAIT
-        while len(claimed) < 2 and time.time() < deadline:
-            time.sleep(0.005)
+        self.wait_until(lambda: len(claimed) >= 2)
         self.assertEqual(sorted(claimed), sorted(ids))
 
     def test_exit_finishes_running_task_and_starts_no_queued_one(self):
         root = os.path.dirname(os.path.dirname(sys.modules[DownloadManager.__module__].__file__))
-        with tempfile.TemporaryDirectory() as out:
-            child = subprocess.run([sys.executable, "-B", "-c", EXIT_SCRIPT, root, out],
-                                   capture_output=True, text=True, timeout=8)
+        child = subprocess.run([sys.executable, "-B", "-c", EXIT_SCRIPT, root, self.temp_dir()],
+                               capture_output=True, text=True, timeout=8)
         lines = [line for line in child.stderr.splitlines()
                  if line.startswith(("started ", "completed "))]
         self.assertEqual(child.returncode, 0, child.stderr)
@@ -586,22 +566,14 @@ class WorkerTests(QueueTestCase):
 
     def test_each_task_processed_once(self):
         names = [f"t{i}" for i in range(60)]
-        adders = [threading.Thread(target=lambda part=names[i::4]: [self.add(n) for n in part])
-                  for i in range(4)]
-        for thread in adders:
-            thread.start()
-        for thread in adders:
-            thread.join(WAIT)
+        run_in_threads(*[lambda part=names[i::4]: [self.add(n) for n in part] for i in range(4)])
         for task_id in list(self.manager.tasks):
             self.assert_status(task_id, DownloadStatus.COMPLETED)
         self.assertEqual(sorted(self.calls), sorted(names))
 
     def test_task_added_after_queue_went_idle(self):
         self.assert_status(self.add("a"), DownloadStatus.COMPLETED)
-        deadline = time.time() + WAIT
-        while self.manager._workers and time.time() < deadline:
-            time.sleep(0.005)
-        self.assertEqual(self.manager._workers, 0)
+        self.wait_until(lambda: not self.manager._workers)
         self.assert_status(self.add("b"), DownloadStatus.COMPLETED)
 
     def test_task_added_while_workers_stop_is_not_left_behind(self):
@@ -616,13 +588,11 @@ class WorkerTests(QueueTestCase):
 
         self.manager._claim_next_task = claim
         self.add("a")
-        deadline = time.time() + WAIT
-        while not late and time.time() < deadline:
-            time.sleep(0.005)
+        self.wait_until(lambda: late)
         self.assert_status(late[0], DownloadStatus.COMPLETED)
 
 
-class TidalParallelTests(unittest.TestCase):
+class TidalParallelTests(TestCase):
     def setUp(self):
         self.tidal = TidalDownloader(api_url="https://original")
         self.gate = threading.Event()
@@ -631,15 +601,7 @@ class TidalParallelTests(unittest.TestCase):
     def respond(self, url, **kwargs):
         if "slow" in url:
             self.gate.wait(WAIT)
-
-        class Response:
-            def raise_for_status(self):
-                pass
-
-            def json(self):
-                return {"url": url.split("/track/")[0] + "/file"}
-
-        return Response()
+        return fake_response({"url": url.split("/track/")[0] + "/file"})
 
     def test_returns_before_slow_gateway_ends(self):
         self.tidal.api_pool = ["https://slow", "https://fast"]
@@ -660,13 +622,11 @@ class TidalParallelTests(unittest.TestCase):
         self.assertLessEqual(len(seen), 7)
 
 
-class SourceRefreshTests(unittest.TestCase):
+class SourceRefreshTests(TestCase):
     def setUp(self):
         # New provider clients must not contact a gateway.
-        patcher = patch("requests.Session.send", side_effect=requests.ConnectionError("blocked"))
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.manager = DownloadManager(tempfile.mkdtemp())
+        self.block_network()
+        self.manager = DownloadManager(self.temp_dir())
 
     def join(self):
         if self.manager._source_refresh_thread:

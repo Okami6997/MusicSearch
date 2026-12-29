@@ -2,33 +2,25 @@ import concurrent.futures
 import importlib.util
 import json
 import os
-import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
 import app as app_module
 from backend.qobuz import QobuzDownloader
+from helpers import TestCase, fake_response, write_file
 
 HOST = "localhost:4000"
+EVIL = "http://evil.example"
 SOCKET_URL = "/socket.io/?EIO=4&transport=polling"
 
 
-class ApiTestCase(unittest.TestCase):
+class ApiTestCase(TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = tmp.name
+        self.tmp = self.temp_dir()
         self.manager = MagicMock()
         self.manager.add_track.return_value = "task"
-        for patcher in (
-            patch.object(app_module, "SETTINGS_FILE", os.path.join(self.tmp, "settings.json")),
-            patch.dict(app_module.settings, app_module.DEFAULT_SETTINGS),
-            patch.object(app_module, "download_manager", self.manager),
-            patch.object(app_module.history, "add_operation"),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        self.client = app_module.app.test_client()
+        self.client = self.app_client(self.manager)
+        self.start_object(app_module.history, "add_operation")
 
     def send(self, method, path, host=HOST, headers=None, **kwargs):
         return self.client.open(
@@ -73,65 +65,64 @@ class OriginTests(ApiTestCase):
         return self.send("POST", "/api/queue/clear", host=host, headers=headers)
 
     def test_cross_origin_post_is_rejected(self):
-        for origin in ("http://evil.example", "http://localhost:5000", "http://localhost", "http://localhost:x"):
-            response = self.post(origin)
-            self.assertEqual(response.status_code, 403, origin)
-            self.assertIn("error", response.get_json())
+        for name, origin in (("other host", EVIL), ("other port", "http://localhost:5000"),
+                             ("no port", "http://localhost"), ("bad port", "http://localhost:x"),
+                             ("null", "null")):
+            with self.subTest(name):
+                response = self.post(origin)
+                self.assertEqual(response.status_code, 403)
+                self.assertIn("error", response.get_json())
         self.assertEqual(self.manager.method_calls, [])
 
     def test_cross_origin_delete_is_rejected(self):
-        response = self.send("DELETE", "/api/resample/schedule/x", headers={"Origin": "http://evil.example"})
+        response = self.send("DELETE", "/api/resample/schedule/x", headers={"Origin": EVIL})
         self.assertEqual(response.status_code, 403)
+
+    def test_allowed_posts(self):
+        for name, origin, host in (
+            ("same origin", f"http://{HOST}", HOST),
+            ("no origin", None, HOST),
+            ("https default port", "https://music.example", "music.example"),
+            ("https explicit port", "https://music.example", "music.example:443"),
+            ("http explicit port", "http://music.example", "music.example:80"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.post(origin, host=host).status_code, 200)
 
     def test_host_names_with_underscore_and_ipv6(self):
         for host in ("songs_fetch:3000", "[::1]:4000"):
-            self.assertEqual(self.post(f"http://{host}", host=host).status_code, 200, host)
-            self.assertEqual(self.post("http://evil.example", host=host).status_code, 403, host)
-        forwarded = {"X-Forwarded-Host": "songs_fetch:3000"}
-        self.assertEqual(self.post("http://songs_fetch:3000", headers=forwarded).status_code, 200)
-        self.assertEqual(self.post("http://songs_fetch:3001", headers=forwarded).status_code, 403)
+            with self.subTest(host=host):
+                self.assertEqual(self.post(f"http://{host}", host=host).status_code, 200)
+                self.assertEqual(self.post(EVIL, host=host).status_code, 403)
 
-    def test_null_origin_is_rejected(self):
-        self.assertEqual(self.post("null").status_code, 403)
-
-    def test_same_origin_post_is_allowed(self):
-        self.assertEqual(self.post(f"http://{HOST}").status_code, 200)
-
-    def test_default_ports_match(self):
-        for origin, host in (
-            ("https://music.example", "music.example"),
-            ("https://music.example", "music.example:443"),
-            ("http://music.example", "music.example:80"),
+    def test_origin_is_compared_with_the_forwarded_host(self):
+        underscore = {"X-Forwarded-Host": "songs_fetch:3000"}
+        proxy = {"X-Forwarded-Host": "music.example", "X-Forwarded-Proto": "https"}
+        for origin, headers, code in (
+            ("http://songs_fetch:3000", underscore, 200),
+            ("http://songs_fetch:3001", underscore, 403),
+            ("https://music.example", proxy, 200),
+            ("https://evil.example", proxy, 403),
         ):
-            self.assertEqual(self.post(origin, host=host).status_code, 200, host)
-
-    def test_same_origin_post_behind_proxy_is_allowed(self):
-        forwarded = {"X-Forwarded-Host": "music.example", "X-Forwarded-Proto": "https"}
-        self.assertEqual(self.post("https://music.example", headers=forwarded).status_code, 200)
-        self.assertEqual(self.post("https://evil.example", headers=forwarded).status_code, 403)
-
-    def test_post_without_origin_is_allowed(self):
-        self.assertEqual(self.post().status_code, 200)
+            with self.subTest(origin=origin):
+                self.assertEqual(self.post(origin, headers=headers).status_code, code)
 
     def test_no_cors_header_on_responses(self):
         for method in ("GET", "OPTIONS"):
-            response = self.send(method, "/api/health", headers={"Origin": "http://evil.example"})
-            self.assertNotIn("Access-Control-Allow-Origin", response.headers)
+            with self.subTest(method):
+                response = self.send(method, "/api/health", headers={"Origin": EVIL})
+                self.assertNotIn("Access-Control-Allow-Origin", response.headers)
 
-    def test_socket_rejects_cross_origin(self):
-        response = self.send("GET", SOCKET_URL, headers={"Origin": "http://evil.example"})
-        self.assertEqual(response.status_code, 400)
-
-    def test_socket_allows_same_origin_direct_and_behind_proxy(self):
-        direct = self.send("GET", SOCKET_URL, headers={"Origin": f"http://{HOST}"})
-        tls_proxy = self.send("GET", SOCKET_URL, host="music.example", headers={
-            "Origin": "https://music.example", "X-Forwarded-Proto": "https",
-        })
-        host_proxy = self.send("GET", SOCKET_URL, headers={
-            "Origin": "https://music.example",
-            "X-Forwarded-Host": "music.example", "X-Forwarded-Proto": "https",
-        })
-        self.assertEqual([r.status_code for r in (direct, tls_proxy, host_proxy)], [200, 200, 200])
+    def test_socket_checks_the_origin(self):
+        proxy = {"Origin": "https://music.example", "X-Forwarded-Proto": "https"}
+        for name, host, headers, code in (
+            ("cross origin", HOST, {"Origin": EVIL}, 400),
+            ("direct", HOST, {"Origin": f"http://{HOST}"}, 200),
+            ("TLS proxy", "music.example", proxy, 200),
+            ("host proxy", HOST, {**proxy, "X-Forwarded-Host": "music.example"}, 200),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.send("GET", SOCKET_URL, host=host, headers=headers).status_code, code)
 
 
 class RetryTests(ApiTestCase):
@@ -143,42 +134,27 @@ class RetryTests(ApiTestCase):
 
 
 class DeleteTests(ApiTestCase):
-    def delete(self, name):
-        path = os.path.join(self.tmp, name)
-        with open(path, "wb") as fh:
-            fh.write(b"x")
-        response = self.send("POST", "/api/files/delete", json={"files": [path]})
-        return path, response.get_json()[0]
-
-    def test_non_audio_file_is_kept(self):
-        path, result = self.delete("notes.txt")
-        self.assertFalse(result["success"])
-        self.assertEqual(result["error"], "Not an audio file")
-        self.assertTrue(os.path.exists(path))
-
-    def test_audio_file_is_removed(self):
-        path, result = self.delete("song.FLAC")
-        self.assertTrue(result["success"])
-        self.assertFalse(os.path.exists(path))
+    def test_only_audio_files_are_removed(self):
+        for name, removed, error in (("notes.txt", False, "Not an audio file"), ("song.FLAC", True, "")):
+            with self.subTest(name):
+                path = write_file(os.path.join(self.tmp, name))
+                [result] = self.send("POST", "/api/files/delete", json={"files": [path]}).get_json()
+                self.assertEqual((result["success"], result["error"], os.path.exists(path)),
+                                 (removed, error, not removed))
 
 
 class DownloadHistoryTests(ApiTestCase):
     def setUp(self):
         super().setUp()
         history = app_module.history
-        patcher = patch.object(history, "_db", None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.start_object(history, "_db", None)
         history.init_db(os.path.join(self.tmp, "history.db"))
         self.addCleanup(history._db.close)
         self.music = os.path.join(self.tmp, "music")
         app_module.settings["output_dir"] = self.music
 
     def add(self, *parts):
-        path = os.path.join(self.tmp, *parts)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as fh:
-            fh.write(b"x")
+        path = write_file(os.path.join(self.tmp, *parts))
         app_module.history.add_download({"title": "Old", "album": "Album", "path": path})
         return path
 
@@ -228,12 +204,11 @@ class SettingsFileTests(ApiTestCase):
             spec.loader.exec_module(module)
         return module.SETTINGS_FILE
 
-    def test_uses_data_dir_when_set(self):
-        self.assertEqual(self.settings_path(self.tmp), os.path.join(self.tmp, ".songsfetch-settings.json"))
-
-    def test_stays_next_to_app_without_data_dir(self):
-        expected = os.path.join(os.path.dirname(app_module.__file__), ".songsfetch-settings.json")
-        self.assertEqual(self.settings_path(None), expected)
+    def test_path(self):
+        next_to_app = os.path.dirname(app_module.__file__)
+        for name, data_dir, folder in (("data dir set", self.tmp, self.tmp), ("no data dir", None, next_to_app)):
+            with self.subTest(name):
+                self.assertEqual(self.settings_path(data_dir), os.path.join(folder, ".songsfetch-settings.json"))
 
     def test_failed_save_is_logged(self):
         with patch.object(app_module, "SETTINGS_FILE", os.path.join(self.tmp, "missing", "s.json")):
@@ -242,30 +217,22 @@ class SettingsFileTests(ApiTestCase):
         self.assertIn("Could not save settings", logs.output[0])
 
 
-def _response(payload):
-    response = MagicMock(status_code=200)
-    response.json.return_value = payload
-    return response
-
-
 def _deezer_get(url, **kwargs):
     if url.endswith("/album/42/tracks"):
-        return _response({"data": [
+        return fake_response({"data": [
             {"id": 1, "title": "One", "artist": {"name": "A"}, "duration": 10, "track_position": 1,
              "disk_number": 1, "isrc": "USAAA0000001", "link": "https://www.deezer.com/track/1"},
             {"id": 2, "title": "Two", "duration": 20, "track_position": 1,
              "disk_number": 2, "isrc": "USAAA0000002", "link": "https://www.deezer.com/track/2"},
         ]})
-    return _response({"title": "Alb", "artist": {"name": "A"}, "cover_big": "c",
+    return fake_response({"title": "Alb", "artist": {"name": "A"}, "cover_big": "c",
                       "release_date": "2001-02-03", "nb_tracks": 2})
 
 
 class AlbumTests(ApiTestCase):
     def setUp(self):
         super().setUp()
-        patcher = patch.object(app_module.http_requests, "get", side_effect=_deezer_get)
-        self.get = patcher.start()
-        self.addCleanup(patcher.stop)
+        self.get = self.start_object(app_module.http_requests, "get", side_effect=_deezer_get)
 
     def download(self, source, album_id):
         return self.send("POST", "/api/download/album", json={"album_id": album_id, "source": source})
@@ -309,7 +276,7 @@ class AlbumTests(ApiTestCase):
         for failing in ("/album/42", "/album/42/tracks"):
             def get(url, **kwargs):
                 if url.endswith(failing):
-                    return _response({"error": {"type": "DataException", "message": "no data", "code": 800}})
+                    return fake_response({"error": {"type": "DataException", "message": "no data", "code": 800}})
                 return _deezer_get(url)
 
             self.get.side_effect = get
@@ -319,9 +286,7 @@ class AlbumTests(ApiTestCase):
         self.manager.add_track.assert_not_called()
 
     def tidal_rows(self, **kwargs):
-        patcher = patch.object(app_module.tidal, "fetch_album_tracks", create=True, **kwargs)
-        self.addCleanup(patcher.stop)
-        return patcher.start()
+        return self.start_object(app_module.tidal, "fetch_album_tracks", **kwargs)
 
     def test_tidal_album(self):
         row = {"title": "One", "artist": "A", "album": "Alb", "cover_url": "c", "duration_ms": 1000,
@@ -378,13 +343,11 @@ class SearchRouteTests(ApiTestCase):
             self.send("GET", "/api/search", query_string={"q": query})
         return by_isrc.called
 
-    def test_isrc_goes_to_isrc_path(self):
-        for query in ("USRC17607839", "gbaye0601498", "USS1Z9900001"):
-            self.assertTrue(self.search(query), query)
-
-    def test_twelve_letter_word_is_a_text_search(self):
-        for query in ("Interstellar", "12USA1234567", "USRC1760783X"):
-            self.assertFalse(self.search(query), query)
+    def test_only_an_isrc_goes_to_the_isrc_path(self):
+        for query, isrc in (("USRC17607839", True), ("gbaye0601498", True), ("USS1Z9900001", True),
+                            ("Interstellar", False), ("12USA1234567", False), ("USRC1760783X", False)):
+            with self.subTest(query=query):
+                self.assertEqual(self.search(query), isrc)
 
 
 if __name__ == "__main__":

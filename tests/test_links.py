@@ -9,6 +9,7 @@ from backend.downloader import DownloadManager, DownloadTask
 from backend.songlink import SongLinkClient, is_music_url, parse_music_url
 from backend.spotify import SpotifyDownloader
 from backend.youtube import VIDEO_ID
+from helpers import TestCase, fake_response, run_in_threads
 
 SPOTIFY = "https://open.spotify.com/track/69kOkLUCkxIZYexIgSG8rq"
 DEEZER = "https://www.deezer.com/track/67238735"
@@ -214,44 +215,34 @@ class NormalisationTests(unittest.TestCase):
             self.assertFalse(self.same(a, b), (a, b))
 
 
-class ClientTestCase(unittest.TestCase):
+class ClientTestCase(TestCase):
+    KNOWN = {"title": "Get Lucky", "artist": "Daft Punk", "duration_ms": 369000}
     SOURCE = {"title": "Get Lucky", "artist": "Daft Punk", "album": "Random Access Memories",
               "duration_ms": 369000, "cover_url": "c", "year": "2013"}
 
     def setUp(self):
         SongLinkClient._spotify_search = None
         SongLinkClient._spotify_skip_until = 0.0
-        self.sent = []
-
-        def send(session, request, **kwargs):
-            self.sent.append(request.url)
-            raise requests.ConnectionError("offline")
-
-        self.patch(requests.Session, "send", send)
-        self.spotify = self.patch(songlink, "SpotifySearchClient")
+        self.sent = self.block_network()
+        self.spotify = self.start_object(songlink, "SpotifySearchClient")
         self.spotify.return_value.search_tracks.return_value = [row("Get Lucky", "Daft Punk", url="spotify-url")]
         self.client = SongLinkClient()
         deezer = {"title": "Get Lucky", "artist": {"name": "Daft Punk"}, "duration": 369,
                   "album": {"title": "Random Access Memories"}, "isrc": "USQX91300108", "link": DEEZER,
                   "release_date": "2013-05-17"}
-        self.fetch = self.patch(self.client.deezer, "fetch_track", return_value=deezer)
-        self.search = self.patch(self.client.deezer_search, "search_tracks",
+        self.fetch = self.start_object(self.client.deezer, "fetch_track", return_value=deezer)
+        self.search = self.start_object(self.client.deezer_search, "search_tracks",
                                  return_value=[row("Get Lucky", "Daft Punk", url=DEEZER, isrc="USQX91300108")])
-        self.itunes = self.patch(self.client.apple, "search_track", return_value=[{
+        self.itunes = self.start_object(self.client.apple, "search_track", return_value=[{
             "trackName": "Get Lucky", "collectionName": "Random Access Memories", "artistName": "Daft Punk & Pharrell Williams",
             "trackTimeMillis": 369000, "trackViewUrl": "apple-url"}])
         self.sent.clear()  # the clients read the endpoint registry when they are made
 
-    def patch(self, target, name, *args, **kwargs):
-        patcher = patch.object(target, name, *args, **kwargs)
-        mock = patcher.start()
-        self.addCleanup(patcher.stop)
-        return mock
 
 
 class SearchTests(ClientTestCase):
     def spotify_source(self, **extra):
-        return self.patch(self.client.spotify, "fetch_track_metadata",
+        return self.start_object(self.client.spotify, "fetch_track_metadata",
                           return_value={**self.SOURCE, **extra})
 
     def test_spotify_link(self):
@@ -292,34 +283,32 @@ class SearchTests(ClientTestCase):
     def test_both_searches_ask_for_25_rows(self):
         self.spotify_source()
         self.client.check_availability(SPOTIFY.replace("69", "71"))
-        self.client.get_all_urls(AMAZON, {"title": "Get Lucky", "artist": "Daft Punk", "duration_ms": 369000})
+        self.client.get_all_urls(AMAZON, self.KNOWN)
         self.assertEqual(self.itunes.call_args.kwargs, {"limit": 25})
         self.assertEqual(self.spotify.return_value.search_tracks.call_args.kwargs, {"limit": 25})
 
     def test_complete_is_false_after_a_failed_or_late_search(self):
-        known = {"title": "Get Lucky", "artist": "Daft Punk", "duration_ms": 369000}
         self.search.return_value = []
-        self.assertTrue(self.client.get_all_urls(AMAZON, known)["complete"])
+        self.assertTrue(self.client.get_all_urls(AMAZON, self.KNOWN)["complete"])
         self.search.side_effect = requests.ConnectionError("down")
-        self.assertFalse(self.client.get_all_urls(AMAZON, known)["complete"])
+        self.assertFalse(self.client.get_all_urls(AMAZON, self.KNOWN)["complete"])
         release = threading.Event()
         self.addCleanup(release.set)
         self.search.side_effect = lambda *a: release.wait(5) and []
         with patch.object(songlink, "SEARCH_LIMIT", 0.1):
-            self.assertFalse(self.client.get_all_urls(AMAZON, known)["complete"])
+            self.assertFalse(self.client.get_all_urls(AMAZON, self.KNOWN)["complete"])
 
     def test_tidal_is_read_when_the_isrc_is_missing(self):
-        read = self.patch(tidal, "fetch_track_metadata", create=True,
+        read = self.start_object(tidal, "fetch_track_metadata",
                           return_value={**self.SOURCE, "isrc": "USQX91300108"})
         url = "https://tidal.com/browse/track/19842214"
-        known = {"title": "Get Lucky", "artist": "Daft Punk", "duration_ms": 369000}
-        self.assertEqual(self.client.get_all_urls(url, known)["isrc"], "USQX91300108")
+        self.assertEqual(self.client.get_all_urls(url, self.KNOWN)["isrc"], "USQX91300108")
         self.fetch.assert_called_once_with("isrc:USQX91300108")
         read.reset_mock()
-        self.client.get_all_urls(url, {**known, "isrc": "USQX91300108"})
+        self.client.get_all_urls(url, {**self.KNOWN, "isrc": "USQX91300108"})
         read.assert_not_called()
         read.side_effect = ValueError("no data")
-        self.assertEqual(self.client.get_all_urls(url, known)["deezer_url"], DEEZER)
+        self.assertEqual(self.client.get_all_urls(url, self.KNOWN)["deezer_url"], DEEZER)
 
     def test_time_limit(self):
         self.spotify_source()
@@ -331,15 +320,10 @@ class SearchTests(ClientTestCase):
         self.assertEqual((data["deezer"], data["apple"]), (False, True))
 
     def test_one_spotify_login_for_many_tracks(self):
-        known = {"title": "Get Lucky", "artist": "Daft Punk", "duration_ms": 369000}
-        threads = [threading.Thread(target=SongLinkClient().get_all_urls, args=(AMAZON, known))
-                   for _ in range(3)]
-        self.patch(songlink.DeezerClient, "search_tracks", return_value=[])
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        self.assertEqual(self.client.get_all_urls(AMAZON, known)["spotify_url"], "spotify-url")
+        clients = [SongLinkClient() for _ in range(3)]
+        self.start_object(songlink.DeezerClient, "search_tracks", return_value=[])
+        run_in_threads(*[lambda c=c: c.get_all_urls(AMAZON, self.KNOWN) for c in clients])
+        self.assertEqual(self.client.get_all_urls(AMAZON, self.KNOWN)["spotify_url"], "spotify-url")
         self.assertEqual(self.spotify.call_count, 1)
         self.assertEqual(self.spotify.return_value.search_tracks.call_count, 4)
 
@@ -348,19 +332,18 @@ class SearchTests(ClientTestCase):
         self.client.check_availability(SPOTIFY.replace("69", "70"))
         SongLinkClient._spotify_search = old = MagicMock()
         old.search_tracks.side_effect = requests.HTTPError(response=MagicMock(status_code=401))
-        data = self.client.get_all_urls(AMAZON, {"title": "Get Lucky", "artist": "Daft Punk",
-                                                 "duration_ms": 369000})
+        data = self.client.get_all_urls(AMAZON, self.KNOWN)
         self.assertEqual(data["spotify_url"], "spotify-url")
 
     def test_known_data_is_not_read_again_and_itunes_is_not_searched(self):
-        read = self.patch(self.client.spotify, "fetch_track_metadata")
+        read = self.start_object(self.client.spotify, "fetch_track_metadata")
         data = self.client.get_all_urls(SPOTIFY, dict(self.SOURCE))
         self.assertEqual((data["deezer_url"], data["title"]), (DEEZER, "Get Lucky"))
         read.assert_not_called()
         self.itunes.assert_not_called()
 
     def test_source_failure_gives_metadata_error(self):
-        self.patch(self.client.spotify, "fetch_track_metadata", side_effect=ValueError("boom"))
+        self.start_object(self.client.spotify, "fetch_track_metadata", side_effect=ValueError("boom"))
         data = self.client.check_availability(SPOTIFY)
         self.assertEqual((data["metadata_error"], data["spotify_url"], data["title"]),
                          ("boom", SPOTIFY, ""))
@@ -368,8 +351,6 @@ class SearchTests(ClientTestCase):
 
 
 class FailureTests(ClientTestCase):
-    KNOWN = {"title": "Get Lucky", "artist": "Daft Punk", "duration_ms": 369000}
-
     def test_isrc_without_hyphens_and_in_upper_case(self):
         data = self.client.get_all_urls(AMAZON, {**self.KNOWN, "isrc": "us-qx9-13-00108"})
         self.fetch.assert_called_once_with("isrc:USQX91300108")
@@ -401,7 +382,7 @@ class FailureTests(ClientTestCase):
         response = MagicMock(status_code=404)
         error = requests.HTTPError("404 for url: https://x.test/?app_id=1", response=response)
         response.raise_for_status.side_effect = error
-        self.patch(self.client.qobuz.session, "get", return_value=response)
+        self.start_object(self.client.qobuz.session, "get", return_value=response)
         self.search.side_effect = error
         with patch("builtins.print") as output:
             self.client.check_availability("https://open.qobuz.com/track/1")
@@ -421,11 +402,7 @@ class FailureTests(ClientTestCase):
             return []
 
         self.spotify.return_value.search_tracks.side_effect = search
-        threads = [threading.Thread(target=SongLinkClient._search_spotify, args=("q",)) for _ in range(3)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        run_in_threads(*[lambda: SongLinkClient._search_spotify("q")] * 3)
         self.assertEqual(max(most), 1)
 
     def test_no_wait_for_a_busy_spotify_after_the_limit(self):
@@ -467,7 +444,7 @@ class SourceTests(ClientTestCase):
         return data
 
     def test_youtube_and_soundcloud(self):
-        self.patch(self.client.youtube, "fetch_track_metadata", return_value=dict(self.SOURCE))
+        self.start_object(self.client.youtube, "fetch_track_metadata", return_value=dict(self.SOURCE))
         for url, key in (("https://music.youtube.com/watch?v=5NV6Rdv1a3I", "youtube_url"),
                          ("https://soundcloud.com/daftpunk/get-lucky", "soundcloud_url")):
             data = self.check(url)
@@ -480,7 +457,7 @@ class SourceTests(ClientTestCase):
         self.search.assert_not_called()
 
     def test_apple_music(self):
-        self.patch(self.client.apple, "lookup_track", return_value={
+        self.start_object(self.client.apple, "lookup_track", return_value={
             "trackName": "Get Lucky", "artistName": "Daft Punk", "trackTimeMillis": 369000,
             "releaseDate": "2013-05-17T12:00:00Z"})
         url = "https://music.apple.com/us/album/x/617154241?i=617154366"
@@ -488,7 +465,7 @@ class SourceTests(ClientTestCase):
         self.itunes.assert_not_called()
 
     def test_amazon_has_no_length_so_no_match(self):
-        self.patch(self.client.amazon, "fetch_track_metadata",
+        self.start_object(self.client.amazon, "fetch_track_metadata",
                    return_value={"title": "Get Lucky", "artist": "Daft Punk", "album": "", "cover_url": ""})
         data = self.check("https://music.amazon.com/albums/B00BXHVT6E?trackAsin=B00BXHVT6E")
         self.assertEqual((data["amazon_url"], data["deezer"], data["spotify"]), (AMAZON, False, False))
@@ -500,19 +477,15 @@ class SourceTests(ClientTestCase):
         self.assertEqual(SongLinkClient._search_all({"a": daemon}), {"a": True})
 
     def test_tidal(self):
-        self.patch(tidal, "fetch_track_metadata", create=True,
+        self.start_object(tidal, "fetch_track_metadata",
                    return_value={**self.SOURCE, "isrc": "USQX91300108"})
         url = "https://tidal.com/browse/track/19842214"
         data = self.check(url)
         self.assertEqual((data["tidal_url"], data["deezer_url"]), (url, DEEZER))
 
     def qobuz(self, status, body):
-        response = MagicMock(status_code=status)
-        response.json.return_value = body
-        if status >= 400:
-            response.raise_for_status.side_effect = requests.HTTPError(
-                f"{status} Client Error: Not Found for url: https://example.test/?app_id=1", response=response)
-        return self.patch(self.client.qobuz.session, "get", return_value=response)
+        response = fake_response(body, status, "https://example.test/?app_id=1")
+        return self.start_object(self.client.qobuz.session, "get", return_value=response)
 
     def test_qobuz(self):
         self.qobuz(200, {"title": "Get Lucky", "performer": {"name": "Daft Punk"}, "duration": 369,
@@ -582,10 +555,14 @@ class DownloaderTests(ClientTestCase):
         self.manager = DownloadManager()
         self.manager.songlink = self.client
         self.manager.auto_resample = False
-        self.patch(self.manager, "_embed")
-        self.patch(self.manager, "_notify")
-        self.download = self.patch(self.manager, "_download", return_value="/tmp/x.flac")
-        self.patch(__import__("backend.downloader").downloader, "add_download")
+        self.start_object(self.manager, "_embed")
+        self.start_object(self.manager, "_notify")
+        self.download = self.start_object(self.manager, "_download", return_value="/tmp/x.flac")
+        self.start("backend.downloader.add_download")
+
+    def deezer_answers(self, **track):
+        answer = fake_response({"id": 1, "link": DEEZER, **track})
+        self.start_object(requests, "get", return_value=answer)
 
     def process(self, **kwargs):
         task = DownloadTask(**{"id": "1", **kwargs})
@@ -594,34 +571,29 @@ class DownloaderTests(ClientTestCase):
         return self.download.call_args.args[1]
 
     def test_album_track_is_not_read_again_and_itunes_is_not_called(self):
-        read = self.patch(self.client.spotify, "fetch_track_metadata")
-        links = self.process(url=SPOTIFY, title="Get Lucky", artist="Daft Punk", duration_ms=369000)
+        read = self.start_object(self.client.spotify, "fetch_track_metadata")
+        links = self.process(url=SPOTIFY, **self.KNOWN)
         self.assertEqual((links["deezer_url"], links["spotify_url"]), (DEEZER, SPOTIFY))
         read.assert_not_called()
         self.itunes.assert_not_called()
         self.assertFalse([u for u in self.sent if "itunes" in u or "song.link" in u])
 
     def test_isrc_with_a_url_searches_one_time(self):
-        response = MagicMock(status_code=200)
-        response.json.return_value = {"id": 1, "link": DEEZER}
-        self.patch(requests, "get", return_value=response)
-        get_all = self.patch(self.client, "get_all_urls", wraps=self.client.get_all_urls)
+        self.deezer_answers()
+        get_all = self.start_object(self.client, "get_all_urls", wraps=self.client.get_all_urls)
         self.process(url=DEEZER, isrc="USQX91300108", title="Get Lucky", artist="Daft Punk",
                      duration_ms=369000)
         self.assertEqual(get_all.call_count, 1)
 
     def test_isrc_only_task_passes_the_deezer_data(self):
-        response = MagicMock(status_code=200)
-        response.json.return_value = {"id": 1, "link": DEEZER, "title": "Get Lucky",
-                                      "artist": {"name": "Daft Punk"}, "duration": 369}
-        self.patch(requests, "get", return_value=response)
-        self.patch(self.manager.qobuz, "search_by_isrc", return_value={})
+        self.deezer_answers(title="Get Lucky", artist={"name": "Daft Punk"}, duration=369)
+        self.start_object(self.manager.qobuz, "search_by_isrc", return_value={})
         links = self.process(isrc="USQX91300108")
         self.assertEqual((links["deezer_url"], links["spotify_url"]), (DEEZER, "spotify-url"))
         self.fetch.assert_not_called()
 
     def test_a_failed_search_is_not_cached(self):
-        known = {"url": SPOTIFY, "title": "Get Lucky", "artist": "Daft Punk", "duration_ms": 369000}
+        known = {"url": SPOTIFY, **self.KNOWN}
         self.search.side_effect = requests.ConnectionError("down")
         self.assertFalse(self.process(**known)["deezer_url"])
         self.search.side_effect = None
@@ -633,15 +605,12 @@ class DownloaderTests(ClientTestCase):
     def test_a_search_without_a_match_is_cached(self):
         self.search.return_value = []
         for _ in range(2):
-            self.process(url=SPOTIFY, title="Get Lucky", artist="Daft Punk", duration_ms=369000)
+            self.process(url=SPOTIFY, **self.KNOWN)
         self.assertEqual(self.search.call_count, 1)
 
     def test_a_failed_search_is_not_in_the_isrc_cache(self):
-        response = MagicMock(status_code=200)
-        response.json.return_value = {"id": 1, "link": DEEZER, "title": "Get Lucky",
-                                      "artist": {"name": "Daft Punk"}, "duration": 369}
-        self.patch(requests, "get", return_value=response)
-        self.patch(self.manager.qobuz, "search_by_isrc", return_value={})
+        self.deezer_answers(title="Get Lucky", artist={"name": "Daft Punk"}, duration=369)
+        self.start_object(self.manager.qobuz, "search_by_isrc", return_value={})
         self.spotify.return_value.search_tracks.side_effect = requests.ConnectionError("down")
         self.process(isrc="USQX91300108")
         self.assertNotIn("isrc:USQX91300108", self.manager._isrc_cache)
@@ -650,7 +619,7 @@ class DownloaderTests(ClientTestCase):
         self.assertIn("isrc:USQX91300108", self.manager._isrc_cache)
 
     def test_data_of_the_link_result_fills_the_task(self):
-        self.patch(self.client, "get_all_urls", return_value={
+        self.start_object(self.client, "get_all_urls", return_value={
             "title": "Get Lucky", "artist": "Daft Punk", "album": "Random Access Memories",
             "tidal_url": "https://tidal.com/browse/track/1"})
         links = self.process(url="https://open.qobuz.com/track/1", title="https://open.qobuz.com/track/1")
@@ -660,14 +629,14 @@ class DownloaderTests(ClientTestCase):
         self.assertEqual(links["tidal_url"], "https://tidal.com/browse/track/1")
 
     def test_apple_link_data_is_read_before_the_search(self):
-        self.patch(self.manager.applemusic, "expand_album", return_value=[
+        self.start_object(self.manager.applemusic, "expand_album", return_value=[
             {"title": "Get Lucky", "artist": "Daft Punk", "duration_ms": 369000}])
         links = self.process(url="https://music.apple.com/us/album/x/617154241?i=617154366")
         self.assertEqual(links["deezer_url"], DEEZER)
 
     def test_selected_youtube_searches_youtube(self):
         task = DownloadTask(url=SPOTIFY, title="Get Lucky", artist="Daft Punk", requested_source="youtube")
-        search = self.patch(self.manager.youtube, "search_and_download", return_value="p")
+        search = self.start_object(self.manager.youtube, "search_and_download", return_value="p")
         sources = self.manager._ordered_sources({"spotify_url": SPOTIFY, "youtube_url": ""}, "", task)
         self.assertEqual([name for name, _ in sources], ["YouTube"])
         sources[0][1]("d", "f", None)

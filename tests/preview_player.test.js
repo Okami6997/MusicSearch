@@ -2,13 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-
-const APP_JS = process.env.APP_JS || path.join(__dirname, "..", "static", "js", "app.js");
-const SOURCE = fs.readFileSync(APP_JS, "utf8");
-const SECTION = SOURCE.slice(SOURCE.indexOf("// ── Preview Player"), SOURCE.indexOf("function _watchSentinel"));
+const { extract, section, fakeElement, load: loadApp } = require("./helpers");
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const error = (name) => Object.assign(new Error(name), { name });
@@ -51,38 +45,25 @@ function fakePlayer() {
 }
 
 function button() {
-    const classes = new Set();
-    return {
-        innerHTML: "<polygon/>",
-        classList: {
-            add: (...c) => c.forEach((x) => classes.add(x)),
-            remove: (...c) => c.forEach((x) => classes.delete(x)),
-        },
-        get state() {
-            const icon = this.innerHTML.includes("animateTransform") ? "spinner"
-                : this.innerHTML.includes("<rect") ? "pause"
-                    : this.innerHTML.includes("<polygon") ? "play" : "?";
-            return [...classes, icon].join(" ");
-        },
-    };
+    const element = Object.assign(fakeElement(), { innerHTML: "<polygon/>" });
+    Object.defineProperty(element, "state", { get() {
+        const icon = this.innerHTML.includes("animateTransform") ? "spinner"
+            : this.innerHTML.includes("<rect") ? "pause"
+                : this.innerHTML.includes("<polygon") ? "play" : "?";
+        return [...["loading", "playing"].filter((c) => this.classList.contains(c)), icon].join(" ");
+    } });
+    return element;
 }
 
 function load() {
     const player = fakePlayer();
-    const toasts = [];
-    const window = {};
-    const closeModal = SOURCE.match(/^    window\.sfCloseDetailModal = [\s\S]*?^    \};$/m)[0];
-    const resetRows = SOURCE.match(/^    function _resetResultRows\([\s\S]*?^    \}$/m)[0];
-    const context = vm.createContext({
-        window, toast: (m) => toasts.push(m), escJs: String,
-        document: { getElementById: () => player, body: { style: {} } },
-        $: () => ({}), closeDialog() {}, _unwatchSentinel() {}, RESULT_PAGE_SIZE: 50,
-    });
-    vm.runInContext(SECTION + closeModal + resetRows, context);
+    const app = loadApp([], { document: { getElementById: () => player }, escJs: String, RESULT_PAGE_SIZE: 50 });
+    // The real _stopPreview of the section replaces the default of the loader.
+    app.run(section("// ── Preview Player", "function _watchSentinel") + extract("window.sfCloseDetailModal", "_resetResultRows"));
     return {
-        player, toasts, click: (url, btn) => window.sfTogglePreview(url, btn),
-        closeModal: () => window.sfCloseDetailModal(),
-        resetRows: () => context._resetResultRows(),
+        player, toasts: app.toasts, click: (url, btn) => app.window.sfTogglePreview(url, btn),
+        closeModal: () => app.window.sfCloseDetailModal(),
+        resetRows: () => app.context._resetResultRows(),
     };
 }
 
