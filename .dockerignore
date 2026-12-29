@@ -2,9 +2,11 @@ __pycache__
 *.pyc
 *.pyo
 .git
+.venv/
 .gitignore
 .env
 *.md
 music/
 .vscode/
 .idea/
+docs/

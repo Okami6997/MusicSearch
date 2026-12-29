@@ -4,6 +4,7 @@
 
 ### New Features & Improvements
 
+- **New documentation** The README is shorter and has a table of the supported services. The details are in `docs/`: deployment, HTTP API, source list and known limitations. The repository now has a `LICENSE` file (MIT).
 - **New user interface (GitHub: #35)** One search field takes text and links. Results show at once on the page, in tabs for Tracks, Albums and Artists. The pages are now Search, Library, Analysis, Convert and History. The queue is a panel on the right side, and a phone has a navigation bar at the bottom. Settings has groups and help texts, and now holds Check for updates and Refresh source list (before: Sync Proxies Now). Dialogs work with the keyboard. The background photo and the old icons are gone. The colors are warm, covers are larger, and the start page shows your recent downloads.
 - **Selected files only (GitHub: #35)** Library, Analysis and Convert open the download folder automatically. Actions apply to the selected files only. Before, Convert used all loaded files. Delete and Delete originals ask first.
 - **Download options (GitHub: #2)** You can set source, quality, format (original or MP3 320 kbit/s), 192 kHz conversion, lyrics, cover art and details for one download. The normal Download button uses the settings. The download routes accept an optional `options` object. If the MP3 conversion fails, the app keeps the original file and the queue shows a note.
@@ -27,6 +28,7 @@
 
 ### Bug Fixes
 
+- **More links open** The app opens videos, Shorts and playlists from `youtube.com` and `youtu.be`, and Spotify links with a language part such as `open.spotify.com/intl-de/...`. Before, it refused them. Album links from the address bar of YouTube Music (`/browse/...`) open too, and the album name no longer starts with "Album - ".
 - **Failed downloads (GitHub: #3)** The app starts a failed download again after 30 seconds and after 2 minutes. The queue shows the time of the next try and has a button to start a failed or cancelled download again. The error text names the reason for each source.
 - **Original audio format (GitHub: #20)** Songs from YouTube and SoundCloud keep their original stream, usually Opus or M4A. Before, the app encoded them to MP3 and then to a 192 kHz FLAC, which lost quality and made large files. The setting Auto-resample now applies to lossless files only. Files that you already have do not change, and a new download does not replace them. If the name exists, the new file gets a number.
 - **Opus files (GitHub: #20)** The app writes tags, cover and lyrics to Opus files, and the File Manager supports them.
