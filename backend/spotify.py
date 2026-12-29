@@ -98,7 +98,7 @@ class SpotifyDownloader:
     def extract_track_id(spotify_url: str) -> str:
         """Extract the Spotify track ID from a URL or URI."""
         m = re.search(
-            r"(?:open\.spotify\.com/track/|spotify:track:)"
+            r"(?:open\.spotify\.com/(?:intl-[\w-]+/)?track/|spotify:track:)"
             r"([a-zA-Z0-9]{22})",
             spotify_url,
         )

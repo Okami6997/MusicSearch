@@ -51,7 +51,7 @@ test("a link is found in the text, other text is a search", () => {
     const { context } = load();
     const spotify = "https://open.spotify.com/track/1a?si=x";
     for (const [text, link] of [
-        ["https://tidal.com/track/1", "https://tidal.com/track/1"], ["  HTTP://x.test", "HTTP://x.test"],
+        ["https://tidal.com/track/1", "https://tidal.com/track/1"], ["  HTTP://x.test/A", "http://x.test/A"], ["Youtu.be/aB", "https://youtu.be/aB"],
         ["spotify:track:abc", "spotify:track:abc"], [`Listen to this ${spotify}`, spotify], [`(${spotify}).`, spotify],
         [`https://t.co/x ${spotify} https://tidal.com/track/1`, spotify], ["open.spotify.com/track/1a?si=x", spotify], ["listen.tidal.com/album/2", "https://listen.tidal.com/album/2"],
         ["music.amazon.co.uk/albums/B0", "https://music.amazon.co.uk/albums/B0"], ["youtu.be/abc", "https://youtu.be/abc"],
