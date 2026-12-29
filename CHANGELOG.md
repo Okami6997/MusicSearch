@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.5.0](https://github.com/Okami6997/MusicSearch/compare/v1.4.1...v1.5.0) (2026-12-29)
+
+
+### Features
+
+* publish versioned releases and find updates ([#46](https://github.com/Okami6997/MusicSearch/issues/46)) ([5bfb502](https://github.com/Okami6997/MusicSearch/commit/5bfb502dba54e6073bd2bd28b3f9052865d338ab)), refs [#41](https://github.com/Okami6997/MusicSearch/issues/41)
+* refresh the source list automatically ([#48](https://github.com/Okami6997/MusicSearch/issues/48)) ([f02cbe8](https://github.com/Okami6997/MusicSearch/commit/f02cbe83b9962f870ff4923c739c748a5f289246))
+* retry failed downloads and keep the original audio format ([#39](https://github.com/Okami6997/MusicSearch/issues/39)) ([15d43cd](https://github.com/Okami6997/MusicSearch/commit/15d43cdcf7976a5f999ea2bdb9a0bfe527046382))
+* **ui:** redesign the interface and add download options ([#40](https://github.com/Okami6997/MusicSearch/issues/40)) ([8aae215](https://github.com/Okami6997/MusicSearch/commit/8aae2157fa9ae64cd9ae365499d6a40ac4975907))
+
+
+### Bug fixes
+
+* **api:** block cross-origin writes and repair album routes ([8fc514a](https://github.com/Okami6997/MusicSearch/commit/8fc514a58604e1852d7970d22726d9102182f536))
+* **docker:** keep the gateway list and settings in /data ([f739f1c](https://github.com/Okami6997/MusicSearch/commit/f739f1ceca32dbf69fb98e78ceeb138eb5f8980c))
+* **links:** open YouTube and localised Spotify links ([#44](https://github.com/Okami6997/MusicSearch/issues/44)) ([eedd847](https://github.com/Okami6997/MusicSearch/commit/eedd8472014d1a2c4f8926897f60b6f26d95b8ff))
+* **queue:** stop cancelled tracks from blocking a batch ([bd49f79](https://github.com/Okami6997/MusicSearch/commit/bd49f796154ad466c47754614e8f8579662d1135))
+* replace the closed SongLink API ([#38](https://github.com/Okami6997/MusicSearch/issues/38)) ([8e8cd44](https://github.com/Okami6997/MusicSearch/commit/8e8cd44f6a819b5b765dbe4d428c15b1c5475b50)), refs [#33](https://github.com/Okami6997/MusicSearch/issues/33)
+* **search:** report failed sources and recover from them ([1598384](https://github.com/Okami6997/MusicSearch/commit/1598384d959af33de94ff454f7cc2002de87fb92))
+* stabilise search and play audio previews ([#37](https://github.com/Okami6997/MusicSearch/issues/37)) ([44a6ff9](https://github.com/Okami6997/MusicSearch/commit/44a6ff994c7ec7ea46cc82e04d11427044340793))
+* stabilise the download queue, security and Docker data ([2e3b96e](https://github.com/Okami6997/MusicSearch/commit/2e3b96efc7b25eee501da6da1a6c17e762989977))
+* **ui:** escape titles in HTML and click handlers ([700caf5](https://github.com/Okami6997/MusicSearch/commit/700caf5e15b43504edcaec2cf49c0ebddfc2eca3))
+* **ui:** hide recent downloads whose files are gone ([#45](https://github.com/Okami6997/MusicSearch/issues/45)) ([4d5feb1](https://github.com/Okami6997/MusicSearch/commit/4d5feb19ced9d12e34a8e6b02d72483e23159c0b)), refs [#42](https://github.com/Okami6997/MusicSearch/issues/42)
+* **ui:** play audio previews and name failed services ([518a838](https://github.com/Okami6997/MusicSearch/commit/518a83872951e3159274a899c0e94e288350f0a5))
+
 ## v1.4.1 (written by hand)
 
 release-please writes the entries for newer versions.
