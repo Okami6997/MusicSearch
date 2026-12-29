@@ -11,6 +11,8 @@ import requests
 
 from .upstream_proxy_registry import provider_overrides
 
+VIDEO_ID = re.compile(r"(?:v=|youtu\.be/|youtube\.com/(?:v|embed|shorts|live)/)([\w-]{11})")
+
 
 class YouTubeDownloader:
     """Download the original audio stream (Opus or M4A) via yt-dlp.
@@ -67,9 +69,7 @@ class YouTubeDownloader:
     @staticmethod
     def extract_video_id(url: str) -> str:
         """Extract an 11-char YouTube video ID from any YouTube URL."""
-        m = re.search(
-            r"(?:v=|/v/|youtu\.be/|/embed/)([a-zA-Z0-9_-]{11})", url
-        )
+        m = VIDEO_ID.search(url)
         if m:
             return m.group(1)
         raise ValueError(f"Could not extract YouTube video ID from: {url}")
@@ -384,7 +384,7 @@ class YouTubeDownloader:
                         "id": vid,
                         "title": (e or {}).get("title", ""),
                         "artist": (e or {}).get("uploader", "") or (e or {}).get("channel", ""),
-                        "album": (info or {}).get("title", ""),
+                        "album": ((info or {}).get("title") or "").removeprefix("Album - "),
                         "cover_url": (e or {}).get("thumbnail", "") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
                         "duration_ms": int(((e or {}).get("duration") or 0) * 1000),
                         "url": f"https://music.youtube.com/watch?v={vid}",
@@ -400,10 +400,13 @@ class YouTubeDownloader:
         """Expand a YouTube Music album/playlist URL into individual tracks."""
         from yt_dlp import YoutubeDL
 
-        # Normalise: accept playlist ID, browse ID, or full URL
+        # yt-dlp opens any address, so only the ID of a link is used.
         if url_or_id.startswith("http"):
-            playlist_url = url_or_id
-        elif url_or_id.startswith("OLAK") or url_or_id.startswith("PL"):
+            m = re.search(r"/browse/(MPREb_[\w-]+)|[?&]list=([\w-]+)", url_or_id)
+            if not m:
+                raise ValueError("No YouTube album or playlist in this link")
+            url_or_id = m.group(1) or m.group(2)
+        if url_or_id.startswith("OLAK") or url_or_id.startswith("PL"):
             playlist_url = f"https://music.youtube.com/playlist?list={url_or_id}"
         elif url_or_id.startswith("MPRE"):
             playlist_url = f"https://music.youtube.com/browse/{url_or_id}"
@@ -414,7 +417,7 @@ class YouTubeDownloader:
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
-            "extract_flat": True,
+            "extract_flat": "in_playlist",  # a /browse/ link points to the playlist of the album
             "noplaylist": False,
         }
         try:
@@ -426,7 +429,7 @@ class YouTubeDownloader:
         if not info:
             return []
 
-        album_title = info.get("title", "")
+        album_title = (info.get("title") or "").removeprefix("Album - ")
         entries = info.get("entries", []) or []
         total_tracks = len(entries)
         tracks = []

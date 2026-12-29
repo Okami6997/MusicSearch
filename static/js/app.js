@@ -108,7 +108,10 @@
             || String(text).match(/https?:\/\/\S+/i);
         if (!found) return "";
         const link = found[0].replace(/[.,;:!?)\]}>"']+$/, "");
-        return /^(https?|spotify):/i.test(link) ? link : `https://${link}`;
+        if (/^spotify:/i.test(link)) return link;
+        // A phone can write the host with a capital letter.
+        const [, scheme, host, rest] = link.match(/^(https?:\/\/)?([^/?#]*)([^]*)$/i);
+        return (scheme || "https://").toLowerCase() + host.toLowerCase() + rest;
     }
     const _isLink = (value) => !!_linkIn(value);
     const _syncSearchButton = () => { $("#btn-search").textContent = _isLink(searchInput.value) ? "Open link" : "Search"; };
@@ -617,7 +620,7 @@
 
     function renderPlaylistResults(url, playlistData, resolveData) {
         const tracks = playlistData.tracks || [];
-        const platform = { spotify: "Spotify", youtube: "YouTube Music", apple_music: "Apple Music",
+        const platform = { spotify: "Spotify", youtube: "YouTube", apple_music: "Apple Music",
             soundcloud: "SoundCloud" }[playlistData.platform] || playlistData.platform;
         const kind = platform ? `${platform} playlist` : "Playlist";
         _renderCollection(tracks[0]?.cover_url, resolveData?.title || kind, resolveData?.title ? kind : "", tracks, "window._sfDownloadPlaylistTracks",

@@ -7,6 +7,8 @@ import requests
 from backend import songlink, tidal
 from backend.downloader import DownloadManager, DownloadTask
 from backend.songlink import SongLinkClient, is_music_url, parse_music_url
+from backend.spotify import SpotifyDownloader
+from backend.youtube import VIDEO_ID
 
 SPOTIFY = "https://open.spotify.com/track/69kOkLUCkxIZYexIgSG8rq"
 DEEZER = "https://www.deezer.com/track/67238735"
@@ -539,13 +541,34 @@ class SourceTests(ClientTestCase):
             mock.assert_not_called()
         self.assertEqual(self.sent, [])
 
-    def test_qobuz_links_without_a_title_part(self):
-        for url, kind, item in (("https://open.qobuz.com/track/123", "track", "123"),
-                                ("https://play.qobuz.com/album/abc", "album", "abc"),
-                                ("https://www.qobuz.com/us-en/album/a-name/xyz9", "album", "xyz9"),
-                                ("https://open.qobuz.com/track/123/", "track", "123")):
+    def test_link_forms(self):
+        video, spotify = "dQw4w9WgXcQ", "2Foc5Q5nqNiosCNqttzHof"
+        for url, platform, kind, item in (
+                ("https://open.qobuz.com/track/123", "qobuz", "track", "123"),
+                ("https://play.qobuz.com/album/abc", "qobuz", "album", "abc"),
+                ("https://www.qobuz.com/us-en/album/a-name/xyz9", "qobuz", "album", "xyz9"),
+                ("https://open.qobuz.com/track/123/", "qobuz", "track", "123"),
+                (f"https://www.youtube.com/watch?v={video}", "youtube", "track", video),
+                (f"https://m.youtube.com/watch?app=desktop&v={video}&list=RDx", "youtube", "track", video),
+                (f"https://youtu.be/{video}?si=x", "youtube", "track", video),
+                (f"https://music.youtube.com/watch?v={video}", "youtube", "track", video),
+                (f"https://www.youtube.com/shorts/{video}?si=x", "youtube", "track", video),
+                (f"https://www.youtube.com/live/{video}", "youtube", "track", video),
+                (f"https://www.youtube.com/embed/{video}", "youtube", "track", video),
+                ("https://www.youtube.com/playlist?si=x&list=PL-a_1", "youtube", "playlist", "PL-a_1"),
+                ("https://music.youtube.com/playlist?list=OLAK5uy_a", "youtube", "album", "OLAK5uy_a"),
+                (f"https://open.spotify.com/intl-de/track/{spotify}?si=x", "spotify", "track", spotify),
+                (f"https://open.spotify.com/intl-pt-BR/album/{spotify}", "spotify", "album", spotify),
+                (f"spotify:track:{spotify}", "spotify", "track", spotify)):
             self.assertTrue(is_music_url(url), url)
-            self.assertEqual(parse_music_url(url), {"platform": "qobuz", "type": kind, "id": item})
+            self.assertEqual(parse_music_url(url), {"platform": platform, "type": kind, "id": item})
+        for url in ("https://www.youtube.com/@channel", "https://www.youtube.com/watch?list=PLx", "https://youtu.be/",
+                    f"https://notyoutube.com/watch?v={video}", f"https://x.test/?u=youtube.com/watch?v={video}",
+                    "https://open.spotify.com/artist/abc", "https://open.spotify.com/intl-de/artist/abc"):
+            self.assertFalse(is_music_url(url), url)
+        self.assertIsNone(VIDEO_ID.search("https://soundcloud.com/live/some-track-title"))
+        for url in (f"https://open.spotify.com/intl-de/track/{spotify}/?si=1", f"https://open.spotify.com/track/{spotify}/"):
+            self.assertEqual(SpotifyDownloader.extract_track_id(url), spotify)
 
     def test_pandora(self):
         data = self.client.check_availability("https://www.pandora.com/TR:123")

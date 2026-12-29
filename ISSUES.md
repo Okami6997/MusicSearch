@@ -62,7 +62,7 @@
 - [x] Keep the original audio stream of YouTube and SoundCloud, without a second encoding (GitHub: #20). Real upscaling to lossless is not possible.
 - [x] Replace SongLink, which closed its public API: own track matching, Tidal and Amazon albums from public pages (GitHub: #33).
 - [ ] Consolidate the tests. Each browser test file has its own code to load `app.js` and its own page stubs, and the Python test files repeat their setup. Move this code to one shared helper for each language, merge tests that check the same behaviour, and make sure that the suite still finds the same faults.
-- [ ] Open common links that the app refuses today: `youtube.com/watch`, `youtu.be`, and Spotify links with a language part (for example `open.spotify.com/intl-de/track/...`).
+- [x] Open links from `youtube.com` and `youtu.be`, and Spotify links with a language part (for example `open.spotify.com/intl-de/track/...`).
 - [ ] Repair the Amazon Music search. Amazon removed the `csrf` field from its public `config.json`.
 - [ ] Integrate with Spotify API for metadata retrieval
 - [x] Create a user-friendly interface for selecting download options: source, quality, format, conversion and tags for one download (GitHub: #2).

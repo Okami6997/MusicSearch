@@ -15,7 +15,7 @@ from .deezer import DeezerClient, DeezerDownloader
 from .qobuz import QobuzDownloader
 from .search import SpotifySearchClient, classify_search_error
 from .spotify import SpotifyDownloader
-from .youtube import YouTubeDownloader
+from .youtube import VIDEO_ID, YouTubeDownloader
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -59,15 +59,16 @@ TRACK_FIELDS = ("title", "artist", "album", "cover_url", "duration_ms", "isrc", 
 
 # Patterns for recognized music platform URLs
 MUSIC_URL_PATTERNS = [
-    re.compile(r"open\.spotify\.com/(track|album|playlist)/([a-zA-Z0-9]+)"),
+    re.compile(r"open\.spotify\.com/(?:intl-[\w-]+/)?(track|album|playlist)/([a-zA-Z0-9]+)"),
     re.compile(r"spotify:(track|album|playlist):([a-zA-Z0-9]+)"),
     re.compile(r"tidal\.com.*?/(track|album|playlist)/(\d+)"),
     re.compile(r"music\.amazon\..+?/(tracks|albums|playlists|playlists)/(B[0-9A-Z]{9})"),
     re.compile(r"deezer\.com.*?/(track|album|playlist)/(\d+)"),
     re.compile(r"music\.apple\.com/.+?/(album|playlist|song)/"),
     re.compile(r"itunes\.apple\.com/.+?/id\d+"),
-    re.compile(r"music\.youtube\.com/watch"),
-    re.compile(r"music\.youtube\.com/playlist"),
+    re.compile(r"(?:^|//|\.)youtube\.com/(?:watch\?(?:.*&)?v=|(?:embed|shorts|live)/)[\w-]{11}"),
+    re.compile(r"(?:^|//|\.)youtu\.be/[\w-]{11}"),
+    re.compile(r"(?:^|//|\.)youtube\.com/playlist\?(?:.*&)?list=[\w-]+"),
     re.compile(r"music\.youtube\.com/browse/"),
     re.compile(r"soundcloud\.com/"),
     re.compile(r"qobuz\.com/(?:.+?/)?(album|track)/"),
@@ -132,17 +133,17 @@ def parse_music_url(url: str) -> dict:
         if m:
             return {"platform": "youtube", "type": "album", "id": m.group(1)}
         # Playlist/album URLs: /playlist?list=...
-        m = re.search(r"music\.youtube\.com/playlist\?list=([A-Za-z0-9_-]+)", url)
+        m = re.search(r"youtube\.com/playlist\?(?:.*&)?list=([\w-]+)", url)
         if m:
             list_id = m.group(1)
             p_type = "album" if list_id.startswith("OLAK") else "playlist"
             return {"platform": "youtube", "type": p_type, "id": list_id}
         # Single video
-        m = re.search(r"(?:v=|/v/|youtu\.be/|/embed/)([a-zA-Z0-9_-]{11})", url)
+        m = VIDEO_ID.search(url)
         if m:
             return {"platform": "youtube", "type": "track", "id": m.group(1)}
     if "open.spotify.com" in url or url.startswith("spotify:"):
-        m = re.search(r"(?:open\.spotify\.com|spotify)[:/](track|album|playlist)[:/]([a-zA-Z0-9]+)", url)
+        m = re.search(r"(?:open\.spotify\.com/(?:intl-[\w-]+/)?|spotify:)(track|album|playlist)[:/]([a-zA-Z0-9]+)", url)
         if m:
             return {"platform": "spotify", "type": m.group(1), "id": m.group(2)}
     if "music.apple.com" in url or "itunes.apple.com" in url:

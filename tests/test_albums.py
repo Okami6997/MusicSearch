@@ -6,6 +6,7 @@ import requests
 
 from backend import tidal
 from backend.amazon import AmazonDownloader
+from backend.youtube import YouTubeDownloader
 
 ROW_KEYS = {"title", "artist", "album", "cover_url", "duration_ms", "track_number",
             "total_tracks", "disc_number", "year", "isrc", "url", "source"}
@@ -287,6 +288,22 @@ class AmazonTests(PageTestCase):
         for call in (AmazonDownloader().expand_album, AmazonDownloader().fetch_track_metadata):
             with self.assertRaises(requests.HTTPError):
                 call("B000000001")
+
+
+class YouTubeTests(unittest.TestCase):
+    def test_only_the_id_of_a_link_is_used(self):
+        with patch("yt_dlp.YoutubeDL") as ytdl:
+            extract = ytdl.return_value.__enter__.return_value.extract_info
+            extract.return_value = {"title": "Album - A", "entries": [{"id": "x", "title": "t"}]}
+            for link, path in (("https://www.youtube.com/playlist?si=1&list=PL-a", "playlist?list=PL-a"),
+                               ("https://music.youtube.com/browse/MPREb_a?si=1", "browse/MPREb_a"),
+                               ("https://x.test/?u=youtube.com/playlist&list=OLAK5", "playlist?list=OLAK5")):
+                self.assertEqual(YouTubeDownloader().expand_album(link)[0]["album"], "A")
+                self.assertEqual(extract.call_args.args[0], f"https://music.youtube.com/{path}")
+            # yt-dlp must follow a /browse/ link to its playlist.
+            self.assertEqual(ytdl.call_args.args[0]["extract_flat"], "in_playlist")
+            with self.assertRaises(ValueError):
+                YouTubeDownloader().expand_album("https://x.test/")
 
 
 if __name__ == "__main__":

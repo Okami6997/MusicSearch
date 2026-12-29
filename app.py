@@ -289,7 +289,7 @@ def index():
 
 def _cannot_open(platform: str, kind: str) -> str:
     name = {"tidal": "Tidal", "spotify": "Spotify", "amazon": "Amazon Music", "qobuz": "Qobuz", "deezer": "Deezer",
-            "youtube": "YouTube Music", "apple_music": "Apple Music", "soundcloud": "SoundCloud"}.get(platform)
+            "youtube": "YouTube", "apple_music": "Apple Music", "soundcloud": "SoundCloud"}.get(platform)
     return " ".join(filter(None, ["Could not open this", name, f"{kind}."]))
 
 
