@@ -1794,12 +1794,14 @@
         try {
             const resp = await fetch("/api/check-update");
             const data = await resp.json();
-            // Without a current version the server could not reach the package index.
-            result.textContent = data.update_available
-                ? `Version ${data.latest} is available (you have ${data.current}). To update, run: pip install -U songsfetch`
-                : data.current ? `You have the latest version (${data.current}).` : "Could not check for updates.";
+            const date = (data.published_at || "").slice(0, 10);
+            result.textContent = data.error
+                ? `Could not check for updates. ${data.error}`
+                : data.update_available
+                    ? `Version ${data.latest} (${date}) is available. You have ${data.current}. To update, run: docker compose pull && docker compose up -d`
+                    : `You have the latest version (${data.current}).`;
         } catch (e) {
-            result.textContent = "Could not check for updates.";
+            result.textContent = `Could not check for updates. ${e.message}`;
         }
     }
 

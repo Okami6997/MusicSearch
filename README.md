@@ -1,6 +1,8 @@
 # MusicSearch
 
-[![Docker image](https://github.com/Okami6997/MusicSearch/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/Okami6997/MusicSearch/actions/workflows/docker-publish.yml)
+[![Tests](https://github.com/Okami6997/MusicSearch/actions/workflows/test.yml/badge.svg?event=pull_request)](https://github.com/Okami6997/MusicSearch/actions/workflows/test.yml)
+[![Release](https://github.com/Okami6997/MusicSearch/actions/workflows/release.yml/badge.svg)](https://github.com/Okami6997/MusicSearch/actions/workflows/release.yml)
+[![Newest version](https://img.shields.io/github/v/release/Okami6997/MusicSearch)](https://github.com/Okami6997/MusicSearch/releases/latest)
 
 MusicSearch is a self-hosted web application that searches several music services at the same time, downloads tracks with complete metadata, and manages the resulting audio files. The files work directly in media servers such as Navidrome and Lidarr.
 
@@ -71,7 +73,14 @@ Lossless downloads use third-party gateways. This project does not control them,
 
 ### Docker
 
-The project publishes images for AMD64 and ARM64. Create a `docker-compose.yml`:
+The project publishes images for AMD64 and ARM64 on GitHub Container Registry and Docker Hub. Each release publishes one image with these tags:
+
+| Tag | Content |
+|-----|---------|
+| `latest` | The newest release |
+| `1.5.0` | One version (example) |
+
+Create a `docker-compose.yml`:
 
 ```yaml
 services:
@@ -201,7 +210,16 @@ To contribute:
 1. Open an issue that describes the problem or the idea.
 2. Create a branch and keep the change small.
 3. Add or change tests for new behaviour.
-4. Open a pull request. The title follows [Conventional Commits](https://www.conventionalcommits.org), for example `fix: open localised Spotify links`.
+4. Open a pull request. The title follows [Conventional Commits](https://www.conventionalcommits.org), for example `fix: open localised Spotify links`. The title becomes the line in the changelog.
+
+### Releases
+
+[release-please](https://github.com/googleapis/release-please) writes the changelog and the version from the pull request titles. Do not change them by hand.
+
+- `fix:` gives a patch version, `feat:` a minor version, and `!` (for example `feat!:`) a major version.
+- release-please keeps a release pull request open. Merge it to publish the release.
+- A release has the source code and the Docker image as `musicsearch.tar.gz`. It stays a hidden draft until both are ready.
+- If the newest release stays a draft after an error, start the workflow **Release** by hand and enter its tag, for example `v1.5.0`. Delete a draft that is older than the newest release.
 
 ## Responsible use
 

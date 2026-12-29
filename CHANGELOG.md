@@ -1,6 +1,8 @@
 # Changelog
 
-## v1.4.1 (Unreleased)
+## v1.4.1 (written by hand)
+
+release-please writes the entries for newer versions.
 
 ### New Features & Improvements
 

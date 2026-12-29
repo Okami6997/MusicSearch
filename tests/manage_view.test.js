@@ -102,7 +102,8 @@ test("the update check answers in the page", async () => {
     let reply;
     const { context, $ } = load(["checkForUpdates"], { fetch: async () => ({ json: async () => reply }) });
     const says = async (data) => { reply = data; await context.checkForUpdates(); return $("#update-result").textContent; };
-    assert.match(await says({ update_available: true, current: "1.0", latest: "1.1" }), /Version 1\.1 is available/);
-    assert.match(await says({ update_available: false, current: "1.1" }), /latest version \(1\.1\)/);
-    assert.match(await says({ update_available: false }), /Could not check/);
+    const newer = { update_available: true, current: "1.5.0", latest: "1.6.0", published_at: "2027-01-02T10:00:00Z" };
+    assert.match(await says(newer), /^Version 1\.6\.0 \(2027-01-02\) is available\. You have 1\.5\.0\..*docker compose pull/);
+    assert.strictEqual(await says({ update_available: false, current: "1.5.0" }), "You have the latest version (1.5.0).");
+    assert.strictEqual(await says({ update_available: false, current: "1.5.0", error: "Offline." }), "Could not check for updates. Offline.");
 });

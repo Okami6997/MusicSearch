@@ -1,5 +1,24 @@
 # Deployment
 
+## Published images
+
+Each release publishes one image for AMD64 and ARM64 to `ghcr.io/okami6997/musicsearch` and to Docker Hub.
+
+| Tag | Content |
+|-----|---------|
+| `latest` | The newest release |
+| `1.5.0` | One version (example) |
+
+## Install from the tarball
+
+Each [release](https://github.com/Okami6997/MusicSearch/releases/latest) has the file `musicsearch.tar.gz`. It contains the AMD64 image only.
+
+```bash
+docker load < musicsearch.tar.gz
+```
+
+The image has the name `ghcr.io/okami6997/musicsearch` and the tags `latest` and the version. The compose file in the [README](../README.md#docker) works with it without a change.
+
 ## Build the image
 
 Build and start the container from the repository. The second command is necessary on Linux only, one time, because the container does not run as root:

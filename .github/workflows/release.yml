@@ -1,0 +1,123 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Finish this draft release after an error, for example v1.5.0
+        required: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release-please:
+    needs: test
+    if: ${{ !inputs.tag }}
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+
+    steps:
+      - name: Update the release pull request, or create the draft release
+        id: release
+        uses: googleapis/release-please-action@v5
+
+  image:
+    needs: [test, release-please]
+    # release-please is skipped for a tag that is given by hand.
+    if: ${{ !cancelled() && needs.test.result == 'success' && (inputs.tag || needs.release-please.outputs.release_created == 'true') }}
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+      packages: write
+
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ inputs.tag || needs.release-please.outputs.tag_name }}
+
+    steps:
+      # A published release stays as it is, and an old one must not become "latest" again.
+      - name: Check that the release is a draft and the newest version
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          published=$(gh release list --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          test "$(printf '%s\n' "$published" "$TAG" | sort -V | tail -n 1)" = "$TAG"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set the image name and the version
+        id: image
+        run: |
+          echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/musicsearch" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false # it adds more untagged versions to the package
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/musicsearch:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/musicsearch:${{ steps.image.outputs.version }}
+            ${{ steps.image.outputs.name }}:latest
+            ${{ steps.image.outputs.name }}:${{ steps.image.outputs.version }}
+          cache-from: |
+            type=gha
+            type=gha,scope=test
+          cache-to: type=gha,mode=max
+
+      - name: Add the image tarball and publish the release
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          VERSION: ${{ steps.image.outputs.version }}
+        run: |
+          set -o pipefail
+          docker pull "$IMAGE:$VERSION"
+          docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+          docker save "$IMAGE:$VERSION" "$IMAGE:latest" | gzip > musicsearch.tar.gz
+          gh release upload "$TAG" musicsearch.tar.gz --clobber
+          gh release edit "$TAG" --draft=false --latest
