@@ -188,7 +188,7 @@ MusicSearch has no login. Each person who can reach the port can search, downloa
 ```
 app.py          HTTP routes and socket events
 backend/        Service clients, download queue, metadata, conversion, history
-scripts/        Update of the committed source list
+scripts/        Check and update of the source list
 static/         Style sheet and browser code (no build step)
 templates/      Page template
 tests/          Python tests (test_*.py) and browser tests (*.test.js)

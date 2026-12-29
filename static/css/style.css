@@ -383,6 +383,11 @@ progress.queue-progress::-moz-progress-bar { background: var(--accent-text); }
 .maintenance-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .maintenance-row .hint { flex: 1 1 160px; margin: 0; overflow-wrap: anywhere; }
 .maintenance-row .hint:empty { flex-basis: 0; }
+@media (max-width: 600px) {
+    .maintenance-row .hint { flex-basis: 100%; }
+    /* Takes no space and stays a live region */
+    .maintenance-row .hint:empty { position: absolute; }
+}
 
 @media (max-width: 719px) {
     /* Buttons in one row have the same size */

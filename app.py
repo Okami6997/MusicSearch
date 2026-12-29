@@ -16,7 +16,6 @@ import hashlib
 import json
 import logging
 import re
-import subprocess
 import time
 import uuid
 from datetime import datetime
@@ -35,7 +34,7 @@ from backend.downloader import DownloadManager, check_options
 from backend.musicbrainz import MusicBrainzClient
 from backend.youtube import YouTubeDownloader
 from backend.proxy_config import disable_unreachable_local_proxies
-from backend.upstream_proxy_registry import refresh_registry, REGISTRY_SOURCE_REPO
+from backend.upstream_proxy_registry import refresh_registry, updated_at, REGISTRY_SOURCE_REPO
 from backend import analysis, resample, filemanager, history, tidal
 
 # If shell proxy variables point to an unavailable localhost proxy,
@@ -1946,35 +1945,6 @@ def _verify_github_signature(payload_bytes: bytes, signature_header: str, secret
     return hmac.compare_digest(expected, signature_header)
 
 
-def _get_dispatch_token() -> str:
-    """Return GitHub token for repository_dispatch.
-
-    Priority:
-    1) SPOTIFLAC_DISPATCH_TOKEN env var
-    2) GitHub CLI auth token (`gh auth token`) when available
-    """
-    token = os.environ.get("SPOTIFLAC_DISPATCH_TOKEN", "").strip()
-    if token:
-        return token
-
-    try:
-        proc = subprocess.run(
-            ["gh", "auth", "token"],
-            capture_output=True,
-            text=True,
-            timeout=4,
-            check=False,
-        )
-        if proc.returncode == 0:
-            gh_token = (proc.stdout or "").strip()
-            if gh_token:
-                return gh_token
-    except Exception:
-        pass
-
-    return ""
-
-
 @app.route("/api/proxies/refresh", methods=["POST"])
 def refresh_proxies():
     """Manually refresh provider proxies from the upstream SpotiFLAC registry."""
@@ -2024,75 +1994,6 @@ def webhook_spotiflac_proxies():
         return jsonify({"error": f"webhook proxy refresh failed: {str(e)}"}), 500
 
 
-@app.route("/webhooks/spotiflac-dispatch", methods=["POST"])
-def webhook_spotiflac_dispatch():
-    """Forward upstream webhook events to GitHub repository_dispatch.
-
-    This is useful when you want an external webhook to trigger the
-    `sync-upstream-proxies.yml` workflow in your repository immediately.
-    """
-    event = request.headers.get("X-GitHub-Event", "")
-    signature = request.headers.get("X-Hub-Signature-256", "")
-    payload_bytes = request.get_data() or b""
-
-    secret = os.environ.get("SPOTIFLAC_DISPATCH_WEBHOOK_SECRET", "") or os.environ.get("SPOTIFLAC_WEBHOOK_SECRET", "")
-    if not _verify_github_signature(payload_bytes, signature, secret):
-        return jsonify({"error": "invalid webhook signature"}), 401
-
-    body = request.get_json(silent=True) or {}
-    repo_full_name = ((body.get("repository") or {}).get("full_name") or "").strip()
-    if repo_full_name and repo_full_name.lower() != REGISTRY_SOURCE_REPO.lower():
-        return jsonify({"ok": True, "ignored": True, "reason": "unrelated repository"})
-
-    if event not in {"push", "release", "workflow_run"}:
-        return jsonify({"ok": True, "ignored": True, "reason": f"event {event} not handled"})
-
-    dispatch_repo = os.environ.get("SPOTIFLAC_DISPATCH_TARGET_REPO", "Okami6997/MusicSearch").strip()
-    dispatch_token = _get_dispatch_token()
-    dispatch_event_type = os.environ.get("SPOTIFLAC_DISPATCH_EVENT", "spotiflac_proxy_update").strip() or "spotiflac_proxy_update"
-
-    if not dispatch_token:
-        return jsonify({"error": "SPOTIFLAC_DISPATCH_TOKEN is not configured and `gh auth token` is unavailable"}), 500
-
-    dispatch_url = f"https://api.github.com/repos/{dispatch_repo}/dispatches"
-    client_payload = {
-        "source_repo": repo_full_name or REGISTRY_SOURCE_REPO,
-        "source_event": event,
-        "source_delivery": request.headers.get("X-GitHub-Delivery", ""),
-        "triggered_at": int(time.time()),
-    }
-
-    try:
-        resp = http_requests.post(
-            dispatch_url,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {dispatch_token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "SongsFetch-Dispatch/1.0",
-            },
-            json={
-                "event_type": dispatch_event_type,
-                "client_payload": client_payload,
-            },
-            timeout=12,
-        )
-        if resp.status_code not in (200, 201, 202, 204):
-            return jsonify({
-                "error": "repository_dispatch failed",
-                "status_code": resp.status_code,
-                "response": (resp.text or "")[:500],
-            }), 502
-        return jsonify({
-            "ok": True,
-            "dispatched": True,
-            "target_repo": dispatch_repo,
-            "event_type": dispatch_event_type,
-        })
-    except Exception as e:
-        return jsonify({"error": f"dispatch failed: {str(e)}"}), 500
-
-
 @app.route("/api/proxies/dispatch", methods=["POST"])
 def dispatch_proxy_sync():
     """Refresh the shared proxy registry file from the upstream GitHub registry."""
@@ -2105,60 +2006,11 @@ def dispatch_proxy_sync():
         return jsonify({"error": f"proxy refresh failed: {str(e)}"}), 500
 
 
-@app.route("/api/proxies/github-dispatch", methods=["POST"])
-def dispatch_proxy_sync_legacy():
-    """Manually trigger GitHub repository_dispatch for proxy sync workflow."""
-    dispatch_repo = os.environ.get("SPOTIFLAC_DISPATCH_TARGET_REPO", "Okami6997/MusicSearch").strip()
-    dispatch_token = _get_dispatch_token()
-    dispatch_event_type = os.environ.get("SPOTIFLAC_DISPATCH_EVENT", "spotiflac_proxy_update").strip() or "spotiflac_proxy_update"
-
-    if not dispatch_token:
-        return jsonify({"error": "SPOTIFLAC_DISPATCH_TOKEN is not configured and `gh auth token` is unavailable"}), 500
-
-    dispatch_url = f"https://api.github.com/repos/{dispatch_repo}/dispatches"
-    client_payload = {
-        "source_repo": "manual",
-        "source_event": "manual_ui_trigger",
-        "source_delivery": "",
-        "triggered_at": int(time.time()),
-    }
-
-    try:
-        resp = http_requests.post(
-            dispatch_url,
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {dispatch_token}",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "SongsFetch-Dispatch/1.0",
-            },
-            json={
-                "event_type": dispatch_event_type,
-                "client_payload": client_payload,
-            },
-            timeout=12,
-        )
-        if resp.status_code not in (200, 201, 202, 204):
-            return jsonify({
-                "error": "repository_dispatch failed",
-                "status_code": resp.status_code,
-                "response": (resp.text or "")[:500],
-            }), 502
-        return jsonify({
-            "ok": True,
-            "dispatched": True,
-            "target_repo": dispatch_repo,
-            "event_type": dispatch_event_type,
-        })
-    except Exception as e:
-        return jsonify({"error": f"dispatch failed: {str(e)}"}), 500
-
-
 # ── Settings ─────────────────────────────────────────────────
 
 @app.route("/api/settings", methods=["GET"])
 def get_settings():
-    return jsonify(settings)
+    return jsonify({**settings, "source_list_updated_at": updated_at()})
 
 
 @app.route("/api/settings", methods=["POST"])

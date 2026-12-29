@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SongsFetch</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23c2410c'/%3E%3Cpath d='M9 7l8 5-8 5z' fill='%23fff'/%3E%3C/svg%3E">
-    <link rel="stylesheet" href="/static/css/style.css?v=20261229b">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261229c">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.5/socket.io.min.js"></script>
 </head>
 <body>
@@ -377,6 +377,7 @@
                 <div class="field">
                     <div class="maintenance-row">
                         <button type="button" id="btn-sync-proxies" class="btn-ghost" aria-describedby="sync-proxies-help">Refresh source list</button>
+                        <p class="hint" id="sources-updated"></p>
                         <p class="hint" id="sources-result" role="status"></p>
                     </div>
                     <p class="hint" id="sync-proxies-help">Gets the latest server addresses of the download sources.</p>
@@ -472,6 +473,6 @@
 <!-- Toast -->
 <div id="toast-container" class="toast-container" role="status"></div>
 
-<script src="/static/js/app.js?v=20261229c"></script>
+<script src="/static/js/app.js?v=20261229d"></script>
 </body>
 </html>

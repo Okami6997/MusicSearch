@@ -30,7 +30,12 @@ from .search import classify_search_error
 from .songlink import SongLinkClient, parse_music_url
 from .spotify import SpotifyDownloader
 from .tidal import TidalDownloader
+from .upstream_proxy_registry import refresh_registry, updated_at
 from .youtube import YouTubeDownloader
+
+
+SOURCE_LIST_MAX_AGE = 6 * 60 * 60
+SOURCE_LIST_RETRY_DELAY = 30 * 60
 
 
 class DownloadStatus(str, Enum):
@@ -143,6 +148,11 @@ class DownloadManager:
         self.youtube = YouTubeDownloader()
         self.spotify = SpotifyDownloader()
         self.pandora = PandoraDownloader()
+        # Age of the list that these clients use.
+        self._sources_at = updated_at()
+        self._next_source_refresh = 0.0
+        self._source_refresh_lock = Lock()
+        self._source_refresh_thread: Optional[Thread] = None
         self.songlink = SongLinkClient()
         self.lyrics = LyricsClient()
         self.musicbrainz = MusicBrainzClient()
@@ -313,6 +323,33 @@ class DownloadManager:
         self.youtube = YouTubeDownloader()
         self.spotify = SpotifyDownloader()
         self.pandora = PandoraDownloader()
+        self._sources_at = updated_at()
+
+    def _refresh_old_sources(self):
+        """Start a refresh of an old source list. No download waits for it."""
+        if not self._source_refresh_lock.acquire(blocking=False):
+            return
+        now = time.time()
+        # A negative age means that the clock was ahead.
+        if 0 <= now - self._sources_at <= SOURCE_LIST_MAX_AGE or now < self._next_source_refresh:
+            self._source_refresh_lock.release()
+            return
+        self._source_refresh_thread = Thread(target=self._refresh_sources, daemon=True)
+        try:
+            self._source_refresh_thread.start()
+        except RuntimeError:  # no more threads: the download goes on with the old list
+            self._source_refresh_lock.release()
+
+    def _refresh_sources(self):
+        try:
+            refresh_registry()
+            self.reload_provider_clients()
+        except Exception as e:
+            self._next_source_refresh = time.time() + SOURCE_LIST_RETRY_DELAY
+            # Only the type: the message can contain an address.
+            print(f"[Sources] Could not refresh the source list: {type(e).__name__}")
+        finally:
+            self._source_refresh_lock.release()
 
     def _ensure_running(self):
         with self._lock:
@@ -328,6 +365,7 @@ class DownloadManager:
             if task is None:
                 return
             try:
+                self._refresh_old_sources()
                 self._process(task)
             except Exception:
                 traceback.print_exc()

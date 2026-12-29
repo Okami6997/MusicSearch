@@ -6,14 +6,23 @@ The addresses come from the public registry of [SpotiFLAC](https://github.com/Ba
 
 ## How the list is updated
 
-- **In the application:** select **Refresh source list** in the settings, or call `POST /api/proxies/refresh`. The new addresses apply immediately. If the update fails, the application shows an error and keeps the old list.
-- **In the repository:** the workflow `sync-upstream-proxies.yml` checks the registry every 20 minutes and commits changes.
+- **At the start:** the application gets the list from the registry if its copy is older than 1 hour.
+- **When a download starts:** if the list of the download workers is older than 6 hours, the application gets it again in the background. The download does not wait, so it can still use the old list. If this fails, the old list stays. The next try is 30 minutes later at the earliest.
+- **By hand:** select **Refresh source list** in the settings, or call `POST /api/proxies/refresh`. The new addresses apply immediately. If the update fails, the application shows an error and keeps the old list.
+
+An answer without addresses is a failed update.
+
+The settings show the time of the last update. Opened links and album or playlist requests can fetch a newer list than the download workers use (up to 6 hours).
 
 The committed file is the start copy. With `SONGSFETCH_DATA_DIR`, the application writes updates to that folder and does not change the committed file. It always uses the newer copy. The fallback addresses always come from the committed file.
 
-## Webhooks
+In the repository, two workflows use the registry. They do not commit the list.
 
-### Update the application
+- `check-source-list.yml` checks the registry once a day. It fails if the list does not open, cannot be decrypted, or has no addresses for Tidal, Qobuz, Amazon Music or Deezer.
+  GitHub switches off scheduled workflows in a public repository after 60 days without activity.
+- `release.yml` puts the newest list into the Docker image. If the registry is not available, the image gets the committed copy.
+
+## Webhooks
 
 `POST /webhooks/spotiflac-proxies` receives a GitHub webhook and updates the list.
 
@@ -21,15 +30,4 @@ The committed file is the start copy. With `SONGSFETCH_DATA_DIR`, the applicatio
 |----------|-------------|
 | `SPOTIFLAC_WEBHOOK_SECRET` | Shared secret. If it is set, the application checks the `X-Hub-Signature-256` header. |
 
-### Start the repository workflow
-
-`POST /webhooks/spotiflac-dispatch` forwards a webhook to GitHub as a `repository_dispatch` event. This event starts `sync-upstream-proxies.yml`.
-
-| Variable | Description |
-|----------|-------------|
-| `SPOTIFLAC_DISPATCH_TOKEN` | GitHub token with access to the repository. Without it, the application tries `gh auth token`. |
-| `SPOTIFLAC_DISPATCH_TARGET_REPO` | Target repository. The default is `Okami6997/MusicSearch`. |
-| `SPOTIFLAC_DISPATCH_EVENT` | Event type. The default is `spotiflac_proxy_update`. |
-| `SPOTIFLAC_DISPATCH_WEBHOOK_SECRET` | Shared secret for the signature check. Without it, `SPOTIFLAC_WEBHOOK_SECRET` applies. |
-
-Set a secret for each webhook that the internet can reach.
+Set the secret if the internet can reach the webhook.

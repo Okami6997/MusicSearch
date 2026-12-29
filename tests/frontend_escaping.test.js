@@ -302,7 +302,7 @@ test("renderers that fetch escape every field", async () => {
         "/api/history/operations": [{ operation: EVIL, details: EVIL, files: "[]" }],
     };
     const app = load(["sfShowFileMeta", "previewRename", "loadFolder", "loadFolderPage", "addAudioInfo", "showFiles",
-        ...FILES, "loadHistory", "historyFormat"], {
+        ...FILES, "loadHistory", "historyFormat", "fmtDate"], {
         fetch: async (url) => ({ json: async () => replies[url.split("?")[0]] }),
         getSelectedFiles: () => ["f"], updateSelection() {},
         folders: FOLDERS, fileState: { resample: {} }, URLSearchParams,
