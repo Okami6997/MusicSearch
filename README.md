@@ -203,7 +203,7 @@ SONGSFETCH_DATA_DIR="$(mktemp -d)" SONGSFETCH_OUTPUT_DIR="$(mktemp -d)" \
 node --test tests/*.test.js
 ```
 
-The temporary folders are necessary. An import of `app.py` starts the service clients, which can contact the gateways and update the source list. The test for MP3 conversion needs FFmpeg.
+For one Python file, add `-p test_queue.py` to the first command. The temporary folders are necessary. An import of `app.py` starts the service clients, which can contact the gateways and update the source list. The test for MP3 conversion needs FFmpeg.
 
 To contribute:
 

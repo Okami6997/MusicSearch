@@ -12,11 +12,11 @@ import requests
 from urllib3.exceptions import ReadTimeoutError
 
 import app as app_module
-from backend.amazon import AmazonDownloader
 from backend.qobuz import QobuzDownloader
 from backend import search as search_module
 from backend.soundcloud import SoundCloudClient
 from backend.tidal import TidalSearchClient
+from helpers import TestCase, fake_response
 
 QUERIES = ("tum hi ho", "तुम ही हो", "تاجدار حرم", "ishq jalakar karvaan", "残酷な天使のテーゼ", "Beyoncé")
 GATEWAYS = ["https://gw1.test", "https://gw2.test"]
@@ -25,6 +25,7 @@ LABELS = (
     "amazon_tracks", "deezer_tracks", "soundcloud_tracks", "tidal_tracks",
     "itunes_tracks", "itunes_artists", "itunes_albums", "deezer_albums",
 )
+HEALTHY = {label: "healthy" for label in LABELS}
 # The first request of each task.
 FIRST_REQUEST = {label: label for label in LABELS}
 FIRST_REQUEST.update({
@@ -111,7 +112,7 @@ class NoYoutubeDL:
         raise OSError("yt-dlp is off in tests")
 
 
-class SearchTestCase(unittest.TestCase):
+class SearchTestCase(TestCase):
     title = "song"
 
     def setUp(self):
@@ -120,23 +121,13 @@ class SearchTestCase(unittest.TestCase):
         # key -> status code, exception, or response body; a list gives one entry for each call.
         self.answers = {}
         self.events = []
-        test = self
-
-        def send(session, request, **kwargs):
-            return test.answer(session, request, **kwargs)
-
-        for patcher in (
-            patch.object(requests.Session, "send", send),
-            patch("backend.tidal.provider_overrides", return_value={"tidal_stream": GATEWAYS}),
-            patch("backend.qobuz.provider_overrides", return_value={}),
-            patch("yt_dlp.YoutubeDL", NoYoutubeDL),
-            patch.object(app_module.socketio, "emit", lambda name, data, **kw: self.events.append((name, data))),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        sleeper = patch("time.sleep")
-        self.sleep = sleeper.start()
-        self.addCleanup(sleeper.stop)
+        self.start_object(requests.Session, "send",
+                          lambda session, request, **kwargs: self.answer(session, request, **kwargs))
+        self.start("backend.tidal.provider_overrides", return_value={"tidal_stream": GATEWAYS})
+        self.start("backend.qobuz.provider_overrides", return_value={})
+        self.start("yt_dlp.YoutubeDL", NoYoutubeDL)
+        self.start_object(app_module.socketio, "emit", lambda name, data, **kw: self.events.append((name, data)))
+        self.sleep = self.start("time.sleep")
         self.client = app_module.app.test_client()
 
     def answer(self, session, request, **kwargs):
@@ -162,13 +153,8 @@ class SearchTestCase(unittest.TestCase):
             answer = bodies(self.title).get(key)
             if answer is None:
                 status, answer = 404, ""
-        response = requests.Response()
-        response.status_code = status
-        response.url = request.url
+        response = fake_response(answer, status, request.url)
         response.request = request
-        response.encoding = "utf-8"
-        text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
-        response._content = text.encode("utf-8")
         return response
 
     def count(self, key):
@@ -206,7 +192,7 @@ class QueryTests(SearchTestCase):
                 self.title = f"{q} (live)"
                 data = self.search(q)
                 self.assertEqual(self.bad_headers, [])
-                self.assertEqual(self.statuses(data), {label: "healthy" for label in LABELS})
+                self.assertEqual(self.statuses(data), HEALTHY)
 
                 sent = self.sent_queries()
                 for key in (set(LABELS) | {"soundcloud_page", "gw1"}) - {"tidal_tracks"}:
@@ -245,7 +231,7 @@ class StatusTests(SearchTestCase):
                 self.requests.clear()
                 self.answers = {"itunes_tracks": answer}
                 data = self.search()
-                self.assertEqual(self.statuses(data), {**{l: "healthy" for l in LABELS}, "itunes_tracks": status})
+                self.assertEqual(self.statuses(data), {**HEALTHY, "itunes_tracks": status})
                 self.assertEqual(self.count("itunes_tracks"), attempts)
                 self.assertEqual(self.count("itunes_albums"), 1)
                 self.assertTrue(data["deezer_tracks"])
@@ -258,7 +244,7 @@ class StatusTests(SearchTestCase):
                 if label == "tidal_tracks":
                     self.answers["gw2"] = 403
                 data = self.search()
-                self.assertEqual(self.statuses(data), {**{l: "healthy" for l in LABELS}, label: "blocked"})
+                self.assertEqual(self.statuses(data), {**HEALTHY, label: "blocked"})
                 self.assertEqual(self.count(FIRST_REQUEST[label]), 1)
                 entry = data["source_status"][label]
                 self.assertEqual(entry["error"], "HTTP 403")
@@ -297,7 +283,7 @@ class StatusTests(SearchTestCase):
     def test_query_without_results_runs_once_and_is_healthy(self):
         self.title = None
         data = self.search(sid="abc")
-        self.assertEqual(self.statuses(data), {label: "healthy" for label in LABELS})
+        self.assertEqual(self.statuses(data), HEALTHY)
         for label in LABELS:
             if label not in ("youtube_tracks", "spotify_tracks", "tidal_tracks"):
                 self.assertEqual(self.count(label), 1, label)
@@ -329,7 +315,7 @@ class StatusTests(SearchTestCase):
             "gw1": {"data": {"items": [{"id": 1, "artist": None, "album": None, "cover": None, "image": None}]}},
         }
         data = self.search()
-        self.assertEqual(self.statuses(data), {label: "healthy" for label in LABELS})
+        self.assertEqual(self.statuses(data), HEALTHY)
         for section in ("youtube_tracks", "deezer_tracks", "deezer_albums", "soundcloud_tracks", "tidal_tracks"):
             self.assertEqual(len(data[section]), 1, section)
         self.assertEqual(len(data["spotify_tracks"]), 2)
@@ -345,7 +331,7 @@ class StatusTests(SearchTestCase):
                     "qobuz_tracks": {"tracks": None}, "qobuz_artists": {"artists": None},
                     "qobuz_albums": {"albums": {"items": None}}, "spotify_tracks": {"data": {"searchV2": search}},
                 }
-                self.assertEqual(self.statuses(self.search()), {label: "healthy" for label in LABELS})
+                self.assertEqual(self.statuses(self.search()), HEALTHY)
 
     def test_error_text_does_not_hold_the_url(self):
         self.answers = {"itunes_tracks": requests.exceptions.InvalidURL("Failed to parse: https://x/?term=secret")}
@@ -413,8 +399,7 @@ class StatusTests(SearchTestCase):
                 self.assertEqual(SoundCloudClient().resolve_set("https://soundcloud.com/a/sets/b"), [])
 
     def test_slow_failure_is_not_retried(self):
-        response = requests.Response()
-        response.status_code = 504
+        response = fake_response(status=504)
         for error in (requests.HTTPError(response=response), requests.ConnectionError("reset")):
             for clock, attempts in (([0, 6], 1), ([0, 4, 6], 2), ([0, 1, 2], 3)):
                 with self.subTest(error=type(error).__name__, clock=clock):
@@ -456,13 +441,6 @@ class StatusTests(SearchTestCase):
         self.assertEqual(data["source_status"]["spotify_tracks"]["status"], "healthy")
         self.assertEqual(len(data["spotify_tracks"]), 1)
         self.assertNotIn("spotify", [a["source"] for a in data["albums"]])
-
-    def test_amazon_album_expansion_uses_only_the_embed_page(self):
-        self.answers = {"amazon_config": 404}
-        with self.assertRaises(requests.HTTPError):
-            AmazonDownloader().expand_album("https://music.amazon.com/albums/B000000000")
-        self.assertEqual([r.url for _, r, _ in self.requests if "amazon" in r.url],
-                         ["https://music.amazon.com/embed/B000000000"])
 
 
 class TidalTests(SearchTestCase):

@@ -2,25 +2,15 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
-const fs = require("node:fs");
-const path = require("node:path");
 const vm = require("node:vm");
-
-const APP_JS = process.env.APP_JS || path.join(__dirname, "..", "static", "js", "app.js");
-const SOURCE = fs.readFileSync(APP_JS, "utf8");
-const extract = (pattern) => SOURCE.match(new RegExp(`^    ${pattern}[\\s\\S]*?^    \\};?$`, "m"))[0];
-const CODE = [...["renderResolveResults", "_linkHead", "coverImg", "_optionsBtn", "fmtDuration"]
-    .map((name) => extract(`function ${name}\\(`)), extract("window\\.sfDownloadResolvedTrack = ")].join("\n");
+const { load } = require("./helpers");
 
 function show(url, data) {
-    const card = { innerHTML: "", classList: { remove() {} } };
     const calls = [];
-    const window = { sfDownload: (...args) => calls.push(args) };
-    const context = vm.createContext({
-        window, $: () => card, hideAll() {}, toast() {}, NO_COVER: "",
-        esc: String, escJs: String, _resolvedTrackDownloadContext: null,
-    });
-    vm.runInContext(CODE, context);
+    const { context, window, $ } = load(
+        ["renderResolveResults", "_linkHead", "coverImg", "_optionsBtn", "fmtDuration", "window.sfDownloadResolvedTrack"],
+        { window: { sfDownload: (...args) => calls.push(args) }, _resolvedTrackDownloadContext: null });
+    const card = $("#resolve-results");
     context.renderResolveResults(url, data);
     const radios = [...card.innerHTML.matchAll(/<input type="radio"[^>]*value="(\w*)" data-url="([^"]*)" onchange="([^"]*)"([^>]*)>/g)]
         .map(([, value, link, onchange, state]) => ({
@@ -49,26 +39,23 @@ test("YouTube Music is available without a URL and is the requested source", () 
     assert.deepStrictEqual(view.download(), { url: spotify, source: "youtube" });
 });
 
-test("a track link with a title can be downloaded, also when it was copied from a playlist", () => {
-    for (const [platform, url] of [["pandora", "https://www.pandora.com/TR:1"],
-        ["qobuz", "https://open.qobuz.com/track/1"],
-        ["spotify", "https://open.spotify.com/track/1?context=spotify%3Aplaylist%3A2"]]) {
-        assert.deepStrictEqual(show(url, track(platform)).download(), { url, source: "" });
-    }
-});
-
-test("the pasted link wins over a match on another service", () => {
-    const url = "https://music.youtube.com/watch?v=abcdefghijk";
-    const view = show(url, { ...track("youtube"), youtube: true, youtube_url: url,
-        spotify_url: "https://open.spotify.com/track/1", deezer_url: "https://www.deezer.com/track/1" });
-    assert.deepStrictEqual(view.download(), { url, source: "" });
-});
-
-test("a pasted link without a downloader is not used", () => {
-    for (const [platform, url] of [["qobuz", "https://open.qobuz.com/track/1"],
-        ["monochrome", "https://monochrome.tf"], ["slsknet", "https://www.slsknet.org"]]) {
-        const title = platform === "qobuz" ? "" : "Get Lucky";
-        assert.strictEqual(show(url, { parsed: { platform, type: "track" }, title }).download(), undefined, platform);
+test("the pasted link is downloaded when a downloader reads it", () => {
+    const youtube = "https://music.youtube.com/watch?v=abcdefghijk";
+    const spotify = "https://open.spotify.com/track/1";
+    // `used` is false when no download can start.
+    for (const [url, data, used] of [
+        ["https://www.pandora.com/TR:1", track("pandora"), true],
+        ["https://open.qobuz.com/track/1", track("qobuz"), true],
+        // Copied from a playlist, still a track link.
+        [`${spotify}?context=spotify%3Aplaylist%3A2`, track("spotify"), true],
+        // A match on another service does not win.
+        [youtube, { ...track("youtube"), youtube: true, youtube_url: youtube,
+            spotify_url: spotify, deezer_url: "https://www.deezer.com/track/1" }, true],
+        ["https://open.qobuz.com/track/1", { parsed: { platform: "qobuz", type: "track" }, title: "" }, false],
+        ["https://monochrome.tf", track("monochrome"), false],
+        ["https://www.slsknet.org", track("slsknet"), false],
+    ]) {
+        assert.deepStrictEqual(show(url, data).download(), used ? { url, source: "" } : undefined, url);
     }
 });
 

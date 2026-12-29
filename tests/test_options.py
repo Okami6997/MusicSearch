@@ -1,14 +1,14 @@
 import os
 import shutil
 import subprocess
-import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
 from mutagen.mp3 import MP3
 
-import app as app_module
-from backend.downloader import DownloadManager, DownloadStatus, DownloadTask
+import app  # noqa: F401  (first: eventlet must patch before requests loads)
+from backend.downloader import DownloadStatus, DownloadTask
+from helpers import TestCase, write_file
 
 TRACK = {"url": "u", "isrc": "i", "title": "Get Lucky", "artist": "Daft Punk", "album": "RAM",
          "cover_url": "c", "duration_ms": 1, "track_number": 1, "total_tracks": 1,
@@ -17,27 +17,16 @@ OPTIONS = {"source": "youtube", "quality": "HI_RES", "format": "mp3", "resample"
            "lyrics": False, "cover": False, "details": False}
 
 
-class OptionsTestCase(unittest.TestCase):
+class OptionsTestCase(TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = tmp.name
-        self.start("builtins.print")
-        self.start("backend.downloader.traceback.print_exc")
-        self.history = self.start("backend.downloader.add_download")
-        self.manager = DownloadManager(self.tmp)
-        self.manager._ensure_running = lambda: None
-
-    def start(self, target, **kwargs):
-        patcher = patch(target, **kwargs)
-        self.addCleanup(patcher.stop)
-        return patcher.start()
+        self.manager = self.offline_manager()
+        self.tmp = self.manager.output_dir
+        # The ISRC lookups of a download find nothing.
+        self.start("backend.downloader._req.get", side_effect=OSError)
+        self.manager.qobuz = MagicMock()
 
     def file(self, name, data=b"audio"):
-        path = os.path.join(self.tmp, name)
-        with open(path, "wb") as f:
-            f.write(data)
-        return path
+        return write_file(os.path.join(self.tmp, name), data)
 
 
 class DefaultTests(OptionsTestCase):
@@ -57,8 +46,6 @@ class DefaultTests(OptionsTestCase):
         task = self.manager.tasks[task_id]
         # Changed while the task waits: the new values count.
         self.manager.auto_resample, self.manager.quality = True, "HI_RES"
-        self.start("backend.downloader._req.get", side_effect=OSError)
-        self.manager.qobuz = MagicMock()
         self.manager._process(task)
         self.assertEqual(task.status, DownloadStatus.COMPLETED)
         for fake in (resample, cover, lyrics.fetch, musicbrainz.fetch_metadata):
@@ -75,7 +62,7 @@ class CheckTests(OptionsTestCase):
         for bad in ([], "mp3", {"format": "ogg"}, {"format": "flac"}, {"source": "apple"}, {"quality": "MP3"},
                     {"resample": 1}, {"lyrics": "false"}, {"cover": None}, {"details": []},
                     {"bitrate": 320}):
-            with self.assertRaises(ValueError, msg=bad):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check_options(bad)
 
 
@@ -122,20 +109,19 @@ class TaskTests(OptionsTestCase):
         self.manager.musicbrainz.fetch_metadata.return_value = {"genre": "Disco"}
         self.manager.lyrics.fetch.return_value = {"found": True, "plain": "la"}
         for name in ("lyrics", "cover", "details"):
-            for fake in (cover, self.manager.musicbrainz.fetch_metadata, self.manager.lyrics.fetch):
-                fake.reset_mock()
-            self.manager._embed("a.flac", self.add({name: False}), "i")
-            meta = embed.call_args.args[1]
-            self.assertEqual((bool(meta.lyrics), cover.called, bool(meta.genre)),
-                             (name != "lyrics", name != "cover", name != "details"), name)
+            with self.subTest(off=name):
+                for fake in (cover, self.manager.musicbrainz.fetch_metadata, self.manager.lyrics.fetch):
+                    fake.reset_mock()
+                self.manager._embed("a.flac", self.add({name: False}), "i")
+                meta = embed.call_args.args[1]
+                self.assertEqual((bool(meta.lyrics), cover.called, bool(meta.genre)),
+                                 (name != "lyrics", name != "cover", name != "details"))
 
     def process(self, options, name="a.flac"):
         path = self.file(name)
         self.manager._download = lambda *a: path
         self.manager._embed = MagicMock()
         task = self.add(options)
-        self.start("backend.downloader._req.get", side_effect=OSError)
-        self.manager.qobuz = MagicMock()
         self.manager._process(task)
         self.assertEqual(task.status, DownloadStatus.COMPLETED)
         return task
@@ -171,13 +157,11 @@ class TaskTests(OptionsTestCase):
         os.makedirs(album)
         old = self.file(os.path.join(album, "t.flac"), b"old")
         self.manager._embed = MagicMock()
-        self.start("backend.downloader._req.get", side_effect=OSError)
-        self.manager.qobuz = MagicMock()
         self.manager.validate_duration = False
 
         def source(directory, name, progress_cb):
             path = os.path.join(directory, name)
-            with open(path, "wb") as f:
+            with open(path, "wb") as f:  # not write_file: the app must make the folder
                 f.write(b"new")
             return path
 
@@ -223,8 +207,6 @@ class TaskTests(OptionsTestCase):
     def test_cancel_after_the_192_khz_conversion_keeps_the_file(self):
         path = self.file("a.flac")
         self.manager._download = lambda *a: path
-        self.start("backend.downloader._req.get", side_effect=OSError)
-        self.manager.qobuz = MagicMock()
         task = self.add({"resample": True})
         task.status = DownloadStatus.RESOLVING
 
@@ -261,9 +243,7 @@ class TaskTests(OptionsTestCase):
 class RouteTests(OptionsTestCase):
     def setUp(self):
         super().setUp()
-        patcher = patch.object(app_module, "download_manager", self.manager)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.client = self.app_client(self.manager)
         self.start("app.app.logger.warning")
         track = dict(TRACK, disc_number=1, total_tracks=2)
         tracks = [track, track]
@@ -279,7 +259,6 @@ class RouteTests(OptionsTestCase):
         qobuz.return_value.session.get.return_value.json.return_value = {"tracks": {"items": [{}, {}]}}
         itunes = self.start("app.http_requests.get")
         itunes.return_value.json.return_value = {"results": [{"wrapperType": "track"}] * 2}
-        self.client = app_module.app.test_client()
         self.routes = [("/api/download", TRACK, 1), ("/api/download/batch", {"tracks": tracks}, 2)]
         self.routes += [("/api/download/album", {"album_id": "1", "source": source}, 2)
                         for source in ("qobuz", "itunes", "spotify", "amazon", "youtube", "deezer", "tidal")]
@@ -301,9 +280,10 @@ class RouteTests(OptionsTestCase):
 
     def test_wrong_value(self):
         for path, body, _ in self.routes:
-            response = self.post(path, dict(body, options={"format": "ogg"}))
-            self.assertEqual(response.status_code, 400, path)
-            self.assertEqual(response.get_json()["error"], "Unknown value for option format: 'ogg'")
+            with self.subTest(path, source=body.get("source")):
+                response = self.post(path, dict(body, options={"format": "ogg"}))
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.get_json()["error"], "Unknown value for option format: 'ogg'")
         self.assertEqual(self.manager.tasks, {})
 
 
@@ -312,8 +292,7 @@ class ConvertTests(OptionsTestCase):
         from backend.resample import convert_to_mp3
 
         def run(args, **kwargs):
-            with open(args[-1], "wb") as f:
-                f.write(b"new")
+            write_file(args[-1], b"new")
             return subprocess.CompletedProcess(args, code, b"", b"bad input")
 
         self.run = self.start("backend.resample.subprocess.run", side_effect=run)

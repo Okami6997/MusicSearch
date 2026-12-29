@@ -1,13 +1,13 @@
 import importlib.util
 import json
 import os
-import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from backend import upstream_proxy_registry as reg
+from helpers import TestCase
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 NAME = ".upstream-proxy-registry.json"
@@ -33,37 +33,31 @@ def load_module_copy(data_dir):
     return module
 
 
-class RegistryPathTests(unittest.TestCase):
+class RegistryPathTests(TestCase):
     def test_data_dir_used_when_set(self):
-        with tempfile.TemporaryDirectory() as data_dir:
-            module = load_module_copy(data_dir)
+        data_dir = self.temp_dir()
+        module = load_module_copy(data_dir)
 
-            self.assertEqual(module.REGISTRY_CACHE_FILE, Path(data_dir) / NAME)
-            self.assertEqual(module.BUNDLED_CACHE_FILE, BUNDLED)
+        self.assertEqual(module.REGISTRY_CACHE_FILE, Path(data_dir) / NAME)
+        self.assertEqual(module.BUNDLED_CACHE_FILE, BUNDLED)
 
     def test_default_location_when_not_set(self):
         self.assertEqual(load_module_copy(None).REGISTRY_CACHE_FILE, BUNDLED)
 
 
-class RegistryLoadTests(unittest.TestCase):
+class RegistryLoadTests(TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.bundled = Path(folder.name) / "app" / NAME
-        self.writable = Path(folder.name) / "data" / NAME
+        folder = Path(self.temp_dir())
+        self.bundled = folder / "app" / NAME
+        self.writable = folder / "data" / NAME
         self.bundled.parent.mkdir()
         self.writable.parent.mkdir()
-        # create=True lets the same tests run against code without these names.
         for name, value in (("BUNDLED_CACHE_FILE", self.bundled),
                             ("REGISTRY_CACHE_FILE", self.writable),
                             ("_unsaved_cache", {})):
-            patcher = patch.object(reg, name, value, create=True)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        patcher = patch.object(reg, "_fetch_upstream_registry",
-                               return_value={"tidal": {"post": ["remote"]}})
-        self.fetch = patcher.start()
-        self.addCleanup(patcher.stop)
+            self.start_object(reg, name, value)
+        self.fetch = self.start_object(reg, "_fetch_upstream_registry",
+                                       return_value={"tidal": {"post": ["remote"]}})
 
     def write(self, path, data):
         path.write_text(json.dumps(data), encoding="utf-8")
@@ -71,22 +65,20 @@ class RegistryLoadTests(unittest.TestCase):
     def urls(self, registry):
         return registry["tidal"]["post"]
 
-    def test_newer_volume_copy_wins(self):
-        self.write(self.bundled, payload(time.time() - 100, "bundled"))
-        self.write(self.writable, payload(time.time(), "volume"))
+    def test_newest_copy_wins(self):
+        now = time.time()
+        for name, bundled, volume, winner in (
+                ("volume is newer", now - 100, now, "volume"),
+                ("bundled is newer", now, now - 100, "bundled"),
+                ("future stamp does not win", now - 10, now + 10 ** 6, "bundled")):
+            with self.subTest(name):
+                self.write(self.bundled, payload(bundled, "bundled"))
+                self.write(self.writable, payload(volume, "volume"))
 
-        registry, source = reg.load_registry()
+                registry, source = reg.load_registry()
 
-        self.assertEqual((self.urls(registry), source), (["volume"], "cache"))
-
-    def test_newer_bundled_copy_wins(self):
-        self.write(self.bundled, payload(time.time(), "bundled"))
-        self.write(self.writable, payload(time.time() - 100, "volume"))
-
-        registry, source = reg.load_registry()
-
-        self.assertEqual((self.urls(registry), source), (["bundled"], "cache"))
-        self.fetch.assert_not_called()
+                self.assertEqual((self.urls(registry), source), ([winner], "cache"))
+                self.fetch.assert_not_called()
 
     def test_updated_at_is_the_newest_copy(self):
         for bundled, volume in ((100, 200), (200, 100)):
@@ -96,14 +88,17 @@ class RegistryLoadTests(unittest.TestCase):
             self.assertEqual(reg.updated_at(), 200)
 
     def test_fallbacks_come_from_bundled_copy(self):
-        self.write(self.bundled, payload(time.time() - 100, "bundled", fallback="curated"))
-        self.write(self.writable, payload(time.time(), "volume", fallback="outdated"))
+        for name, bundled, volume, expected in (
+                ("bundled list wins", "curated", "outdated", {"tidal_post": ["curated"]}),
+                ("no bundled list drops the volume list", None, "removed", {})):
+            with self.subTest(name):
+                self.write(self.bundled, payload(time.time() - 100, "bundled", fallback=bundled))
+                self.write(self.writable, payload(time.time(), "volume", fallback=volume))
 
-        cached, _ = reg.load_registry()
-        fetched, _ = reg.load_registry(force_refresh=True)
+                cached, _ = reg.load_registry()
+                fetched, _ = reg.load_registry(force_refresh=True)
 
-        self.assertEqual(cached["fallbacks"], {"tidal_post": ["curated"]})
-        self.assertEqual(fetched["fallbacks"], {"tidal_post": ["curated"]})
+                self.assertEqual((cached.get("fallbacks", {}), fetched.get("fallbacks", {})), (expected, expected))
 
     def test_fetch_is_saved_to_volume_only(self):
         original = payload(0, "bundled", fallback="curated")
@@ -186,30 +181,12 @@ class RegistryLoadTests(unittest.TestCase):
                 saved = json.loads(self.writable.read_text())["registry"]
                 self.assertEqual(self.urls(saved), ["remote"])
 
-    def test_future_stamp_does_not_win(self):
-        self.write(self.bundled, payload(time.time() - 10, "bundled"))
-        self.write(self.writable, payload(time.time() + 10 ** 6, "future"))
-
-        registry, _ = reg.load_registry()
-
-        self.assertEqual(self.urls(registry), ["bundled"])
-
     def test_future_stamp_alone_causes_a_fetch(self):
         self.write(self.writable, payload(time.time() + 10 ** 6, "future"))
 
         registry, source = reg.load_registry()
 
         self.assertEqual((self.urls(registry), source), (["remote"], "remote"))
-
-    def test_bundled_copy_without_fallbacks_drops_volume_fallbacks(self):
-        self.write(self.bundled, payload(time.time() - 100, "bundled"))
-        self.write(self.writable, payload(time.time(), "volume", fallback="removed"))
-
-        cached, _ = reg.load_registry()
-        fetched, _ = reg.load_registry(force_refresh=True)
-
-        self.assertFalse(cached.get("fallbacks"))
-        self.assertFalse(fetched.get("fallbacks"))
 
     def test_volume_fallbacks_kept_when_bundled_copy_is_unreadable(self):
         self.bundled.write_text("{oops", encoding="utf-8")
@@ -249,7 +226,7 @@ class UpstreamAnswerTests(unittest.TestCase):
             self.assertEqual(reg._fetch_upstream_registry(), decrypt.return_value)
 
 
-class SyncScriptTests(unittest.TestCase):
+class SyncScriptTests(TestCase):
     def test_sync_script_checks_writes_and_keeps_fallbacks(self):
         spec = importlib.util.spec_from_file_location(
             "sync_upstream_proxies", REPO_ROOT / "scripts" / "sync_upstream_proxies.py")
@@ -259,26 +236,25 @@ class SyncScriptTests(unittest.TestCase):
         full = {"tidal": {"post": [url]}, "qobuz": {"dl": [url]},
                 "amazon": {"community": url}, "deezer": {"community": url}}
         old = payload(0, "old", fallback="curated")
-        with tempfile.TemporaryDirectory() as folder:
-            cache_file = Path(folder) / NAME
-            cache_file.write_text(json.dumps(old), encoding="utf-8")
+        cache_file = Path(self.temp_dir()) / NAME
+        cache_file.write_text(json.dumps(old), encoding="utf-8")
+        self.start_object(script, "CACHE_FILE", cache_file)
+        fetch = self.start_object(script, "_fetch_upstream_registry")
+        output = self.start("builtins.print")
 
-            with patch.object(script, "CACHE_FILE", cache_file), \
-                    patch.object(script, "_fetch_upstream_registry") as fetch, \
-                    patch("builtins.print") as output:
-                for name, args, result, code in (
-                    ("down", [], OSError("offline"), 1),
-                    ("incomplete", [], {**full, "deezer": {"other": url}}, 1),
-                    ("check", ["--check"], full, 0),
-                ):
-                    with self.subTest(name):
-                        fetch.side_effect = [result]
-                        self.assertEqual(script.main(args), code)
-                        self.assertEqual(json.loads(cache_file.read_text(encoding="utf-8")), old)
-                fetch.side_effect = [full]
-                self.assertEqual(script.main([]), 0)
+        for name, args, result, code in (
+            ("down", [], OSError("offline"), 1),
+            ("incomplete", [], {**full, "deezer": {"other": url}}, 1),
+            ("check", ["--check"], full, 0),
+        ):
+            with self.subTest(name):
+                fetch.side_effect = [result]
+                self.assertEqual(script.main(args), code)
+                self.assertEqual(json.loads(cache_file.read_text(encoding="utf-8")), old)
+        fetch.side_effect = [full]
+        self.assertEqual(script.main([]), 0)
 
-            registry = json.loads(cache_file.read_text(encoding="utf-8"))["registry"]
+        registry = json.loads(cache_file.read_text(encoding="utf-8"))["registry"]
 
         self.assertNotIn("https://", str(output.call_args_list))
         self.assertEqual(registry, {**full, "fallbacks": {"tidal_post": ["curated"]}})

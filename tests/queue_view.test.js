@@ -2,44 +2,34 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-
-const APP_JS = process.env.APP_JS || path.join(__dirname, "..", "static", "js", "app.js");
-const SOURCE = fs.readFileSync(APP_JS, "utf8");
-
-function extract(pattern) {
-    const match = SOURCE.match(new RegExp(`^    ${pattern}[^\\n]*\\n[\\s\\S]*?^    \\}\\)?;?$`, "m"));
-    return match ? match[0] : "";
-}
+const { section, load: loadApp } = require("./helpers");
 
 function load() {
-    const list = { innerHTML: "", classList: { toggle() {} } }, toasts = [], posts = [], handlers = {};
-    const context = vm.createContext({
-        $: () => list, window: {}, queueData: [], queueModal: { classList: { contains: () => false } },
-        esc: String, escJs: String, jsNum: Number, encodeURIComponent,
+    const posts = [], handlers = {};
+    const app = loadApp(["renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText", "window._sfRetryTask"], {
+        queueData: [], queueModal: { classList: { contains: () => false } },
         socket: { on: (name, fn) => { handlers[name] = fn; } },
-        toast: (text) => toasts.push(text), refreshProviderHealth() {}, updateQueueBadge() {}, refreshQueue: async () => {},
+        refreshProviderHealth() {}, updateQueueBadge() {}, refreshQueue: async () => {},
         fetch: async (url, options) => { posts.push([url, options.method]); },
     });
-    vm.runInContext(["function renderQueue\\(", "function queueGroup\\(", "function queueRow\\(", "function patchQueue\\(",
-        "function statusText\\(", "window\\._sfRetryTask = ",
-        "socket\\.on\\(\"download_progress\""].map(extract).join("\n"), context);
+    app.run(section('socket.on("download_progress"', "    // ── Search Filters Modal"));
     return {
-        context, toasts, posts, progress: handlers.download_progress,
-        row(task) { context.queueData = [{ id: "7", title: "t", ...task }]; context.renderQueue(); return list.innerHTML; },
+        ...app, posts, progress: handlers.download_progress,
+        row(task) {
+            app.context.queueData = [{ id: "7", title: "t", ...task }];
+            app.context.renderQueue();
+            return app.$("#queue-list").innerHTML;
+        },
     };
 }
 
 test("retry and stop buttons fit the status", () => {
     const app = load();
     const buttons = (task) => [/_sfRetryTask\('7'\)/, /_sfCancelTask\('7'\)/].map((b) => b.test(app.row(task)));
-    assert.deepStrictEqual(buttons({ status: "failed", retry_at: 0 }), [true, false]);
-    assert.deepStrictEqual(buttons({ status: "failed", retry_at: 1000 }), [true, true]);
-    assert.deepStrictEqual(buttons({ status: "cancelled" }), [true, false]);
-    assert.deepStrictEqual(buttons({ status: "downloading" }), [false, true]);
-    assert.deepStrictEqual(buttons({ status: "completed" }), [false, false]);
+    for (const [status, retry_at, retry, stop] of [["failed", 0, true, false], ["failed", 1000, true, true],
+        ["cancelled", undefined, true, false], ["downloading", undefined, false, true], ["completed", undefined, false, false]]) {
+        assert.deepStrictEqual(buttons({ status, retry_at }), [retry, stop], `${status}, retry_at ${retry_at}`);
+    }
 });
 
 test("a planned retry shows its time", () => {
@@ -70,8 +60,8 @@ test("the head line counts, and the list puts active downloads first", () => {
     app.context.queueData = ["completed", "failed", "queued", "downloading", "resolving"]
         .map((status) => ({ id: status, title: status, status, output_path: "/a/b/song.opus" }));
     app.context.renderQueue();
-    const list = app.context.$("#queue-list");
-    assert.strictEqual(list.textContent, "2 active, 1 waiting, 1 failed, 1 finished");
+    const list = app.$("#queue-list");
+    assert.strictEqual(app.$("#queue-summary").textContent, "2 active, 1 waiting, 1 failed, 1 finished");
     assert.deepStrictEqual([...list.innerHTML.matchAll(/data-id="(\w+)"/g)].map((m) => m[1]),
         ["downloading", "resolving", "queued", "failed", "completed"]);
     assert.ok(list.innerHTML.includes('title="/a/b/song.opus">song.opus<'));
@@ -79,19 +69,15 @@ test("the head line counts, and the list puts active downloads first", () => {
 
 test("stop and clear are off when they have nothing to do", () => {
     const app = load();
-    const button = app.context.$("#btn-stop-all-queue");
-    // The stub gives one element for each selector, so read the value after each of the two writes.
-    const seen = [];
-    Object.defineProperty(button, "disabled", { set: (v) => seen.push(v) });
-    const states = (task) => { seen.length = 0; app.row(task); return seen; };
-    assert.deepStrictEqual(states({ status: "downloading" }), [false, true]);
-    assert.deepStrictEqual(states({ status: "completed" }), [true, false]);
-    assert.deepStrictEqual(states({ status: "failed", retry_at: 1000 }), [false, true]);
+    const states = (task) => { app.row(task); return ["#btn-stop-all-queue", "#btn-clear-queue"].map((id) => app.$(id).disabled); };
+    for (const [task, disabled] of [[{ status: "downloading" }, [false, true]],
+        [{ status: "completed" }, [true, false]], [{ status: "failed", retry_at: 1000 }, [false, true]]]) {
+        assert.deepStrictEqual(states(task), disabled, task.status);
+    }
 });
 
 test("a completed download shows its note as a short, escaped warning", () => {
     const app = load();
-    app.context.esc = (v) => String(v).replace(/</g, "&lt;").replace(/"/g, "&quot;");
     const note = `MP3 conversion failed, kept the original file: <b>"x"\n${"y".repeat(500)}`;
     const html = app.row({ status: "completed", error: note });
     assert.ok(html.includes("Done") && !html.includes("Failed") && !html.includes("<b>"));

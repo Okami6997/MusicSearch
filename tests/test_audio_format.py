@@ -1,48 +1,27 @@
 import base64
 import os
-import struct
+import shutil
 import subprocess
-import tempfile
 import unittest
 from unittest.mock import patch
 
 from mutagen.flac import Picture
-from mutagen.ogg import OggPage
 from mutagen.oggopus import OggOpus
 
 from backend.analysis import get_audio_duration
-from backend.downloader import DownloadManager, DownloadStatus, DownloadTask
+from backend.downloader import DownloadStatus, DownloadTask
 from backend.filemanager import delete_files, list_audio_files, read_audio_metadata, rename_files, search_audio_files
 from backend.metadata import Metadata, embed_metadata
 from backend.youtube import YouTubeDownloader
+from helpers import TestCase, write_file, write_opus
 
 
-def write_opus(path):
-    """The smallest valid Ogg Opus file: header, empty tags, one silent packet."""
-    packets = (b"OpusHead" + struct.pack("<BBHIhB", 1, 2, 312, 48000, 0, 0),
-               b"OpusTags" + struct.pack("<II", 0, 0), b"\xfc\xff\xfe")
-    with open(path, "wb") as f:
-        for number, packet in enumerate(packets):
-            page = OggPage()
-            page.packets, page.serial, page.sequence = [packet], 1, number
-            page.position = 48000 if number == 2 else 0
-            page.first, page.last = number == 0, number == 2
-            f.write(page.write())
-
-
-class FormatTestCase(unittest.TestCase):
+class FormatTestCase(TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = tmp.name
+        self.tmp = self.temp_dir()
 
     def path(self, name):
         return os.path.join(self.tmp, name)
-
-    def start(self, target, *args, **kwargs):
-        patcher = patch(target, *args, **kwargs)
-        self.addCleanup(patcher.stop)
-        return patcher.start()
 
 
 class YtDlpTests(FormatTestCase):
@@ -75,6 +54,7 @@ class YtDlpTests(FormatTestCase):
             self.assertEqual(command[command.index("--format") + 1], "bestaudio/best")
             self.assertEqual(command[command.index("--audio-format") + 1], "wav>flac/aiff>flac/aif>flac/best")
             self.assertNotIn("--audio-quality", command)
+            self.assertIn("youtube:player_client=default,tv", command)
         self.assertEqual({command[-1] for command in self.commands},
                          {"https://music.youtube.com/watch?v=zAiIgYOH4Ys", "https://soundcloud.com/a/b",
                           "ytsearch1:Mr. X Y audio"})
@@ -87,8 +67,7 @@ class YtDlpTests(FormatTestCase):
             self.assertFalse([part for part in self.commands[-1] if title in part and title != "-x"])
 
     def test_existing_file_stays(self):
-        with open(self.path("a.opus"), "wb") as f:
-            f.write(b"old")
+        write_file(self.path("a.opus"), b"old")
         paths = [self.youtube.download_external_url("https://soundcloud.com/a/b", self.tmp, "a.flac") for _ in range(2)]
         self.assertEqual(paths, [self.path("a (1).opus"), self.path("a (2).opus")])
         with open(self.path("a.opus"), "rb") as f:
@@ -97,7 +76,7 @@ class YtDlpTests(FormatTestCase):
 
     def test_missing_or_unclear_result(self):
         for files in ([], ["audio.webm", "audio.opus"]):
-            with patch("backend.youtube.os.listdir", return_value=files), \
+            with self.subTest(files=files), patch("backend.youtube.os.listdir", return_value=files), \
                     self.assertRaisesRegex(ValueError, "output file not found"):
                 self.youtube.download_external_url("https://soundcloud.com/a/b", self.tmp, "a.flac")
 
@@ -126,9 +105,7 @@ class OpusTagTests(FormatTestCase):
         write_opus(self.file)
 
     def test_tags_and_cover(self):
-        cover = self.path("cover.jpg")
-        with open(cover, "wb") as f:
-            f.write(b"image")
+        cover = write_file(self.path("cover.jpg"), b"image")
         for title in ("first", "तुम ही हो"):
             embed_metadata(self.file, Metadata(title=title, artist="A", album="B", album_artist="C", date="2013",
                                                track_number=3, total_tracks=9, disc_number=2, isrc="X",
@@ -153,15 +130,17 @@ class OpusTagTests(FormatTestCase):
         self.assertEqual([f["name"] for f in search_audio_files(self.tmp)], ["a.opus", "b.opus"])
         renamed = rename_files([self.file], "{artist} - {title}")[0]
         self.assertEqual((renamed["error"], os.path.basename(renamed["new_path"])), ("", "A - T.opus"))
+        # A rename never replaces another file.
+        shutil.copy(renamed["new_path"], self.file)
+        self.assertEqual(rename_files([self.file], "{artist} - {title}")[0]["error"], "File already exists")
+        self.assertTrue(os.path.exists(self.file))
         self.assertTrue(delete_files([renamed["new_path"]])[0]["success"])
 
 
 class DownloadFormatTests(FormatTestCase):
     def test_only_lossless_files_are_resampled(self):
-        self.start("builtins.print")
-        add = self.start("backend.downloader.add_download")
+        manager = self.offline_manager(self.tmp)
         resample = self.start("backend.resample.resample_inplace", side_effect=lambda path: path)
-        manager = DownloadManager(self.tmp)
         manager._embed = lambda *a: None
         for name in ("a.opus", "a.m4a", "a.mp3", "a.flac"):
             manager._download = lambda *a: self.path(name)
@@ -169,7 +148,7 @@ class DownloadFormatTests(FormatTestCase):
             manager._process(task)
             self.assertEqual(task.status, DownloadStatus.COMPLETED)
         resample.assert_called_once_with(self.path("a.flac"))
-        self.assertEqual([c.args[0]["format"] for c in add.call_args_list], ["OPUS", "M4A", "MP3", "FLAC"])
+        self.assertEqual([c.args[0]["format"] for c in self.history.call_args_list], ["OPUS", "M4A", "MP3", "FLAC"])
 
     def test_resampled_opus_keeps_its_tags(self):
         from backend.resample import resample_audio
@@ -182,9 +161,10 @@ class DownloadFormatTests(FormatTestCase):
 
     def test_length_from_the_container(self):
         for output, seconds in (("N/A\n200.5\n", 200.5), ("201.0\n200.5\n", 201.0), ("N/A\n", 0.0), ("", 0.0)):
-            with patch("backend.analysis.subprocess.run", return_value=subprocess.CompletedProcess([], 0, output, "")) as run:
+            done = subprocess.CompletedProcess([], 0, output, "")
+            with self.subTest(output=output), patch("backend.analysis.subprocess.run", return_value=done) as run:
                 self.assertEqual(get_audio_duration("x"), seconds)
-            self.assertIn("stream=duration:format=duration", run.call_args.args[0])
+                self.assertIn("stream=duration:format=duration", run.call_args.args[0])
 
 
 if __name__ == "__main__":
