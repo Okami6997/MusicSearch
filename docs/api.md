@@ -100,7 +100,7 @@ curl -X POST http://localhost:3000/api/download \
 
 | Method | Route | Description |
 |--------|-------|-------------|
-| GET | `/api/history/downloads` | Lists the downloads. |
+| GET | `/api/history/downloads` | Lists the downloads. With `?existing=1`, lists at most 500 whose file is in the download folder, newest first. |
 | POST | `/api/history/downloads/clear` | Clears this list. The files stay. |
 | GET | `/api/history/operations` | Lists conversions, analyses and renames. |
 | POST | `/api/history/operations/clear` | Clears this list. |

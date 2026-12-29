@@ -146,8 +146,11 @@ class OpusTagTests(FormatTestCase):
         # A download in progress is in a hidden folder.
         os.makedirs(self.path(".download-x"))
         write_opus(self.path(".download-x/audio.opus"))
-        self.assertEqual([f["name"] for f in list_audio_files(self.tmp)], ["a.opus"])
-        self.assertEqual([f["name"] for f in search_audio_files(self.tmp)], ["a.opus"])
+        # Two dots start an album title, not a hidden folder.
+        os.makedirs(self.path("...And Justice for All"))
+        write_opus(self.path("...And Justice for All/b.opus"))
+        self.assertEqual([f["name"] for f in list_audio_files(self.tmp)], ["a.opus", "b.opus"])
+        self.assertEqual([f["name"] for f in search_audio_files(self.tmp)], ["a.opus", "b.opus"])
         renamed = rename_files([self.file], "{artist} - {title}")[0]
         self.assertEqual((renamed["error"], os.path.basename(renamed["new_path"])), ("", "A - T.opus"))
         self.assertTrue(delete_files([renamed["new_path"]])[0]["success"])

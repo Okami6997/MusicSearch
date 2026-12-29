@@ -122,6 +122,20 @@ def get_downloads() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def move_download(old_path: str, new_path: str, tags: dict | None = None) -> None:
+    """Point download history entries at a renamed or converted file."""
+    _ensure_db()
+    values = {"path": new_path, "format": os.path.splitext(new_path)[1][1:].upper()}
+    values.update({k: v for k, v in (tags or {}).items() if k in ("title", "artist", "album") and v})
+    columns = ", ".join(f"{k} = ?" for k in values)
+    with _lock:
+        if old_path != new_path:
+            # An older entry of a file that is gone must not come back with this file.
+            _db.execute("UPDATE download_history SET path = '' WHERE path = ?", (new_path,))
+        _db.execute(f"UPDATE download_history SET {columns} WHERE path = ?", (*values.values(), old_path))
+        _db.commit()
+
+
 def clear_downloads() -> None:
     """Clear all download history."""
     _ensure_db()

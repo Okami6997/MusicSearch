@@ -14,6 +14,11 @@ from .metadata import Metadata, embed_metadata
 AUDIO_EXTS = {".flac", ".mp3", ".m4a", ".opus"}
 
 
+def is_hidden_dir(name: str) -> bool:
+    # Two dots start a title, such as "...And Justice for All".
+    return name.startswith(".") and not name.startswith("..")
+
+
 def list_directory(dir_path: str) -> list[dict]:
     """List contents of a directory recursively."""
     if not os.path.isdir(dir_path):
@@ -43,7 +48,7 @@ def list_audio_files(dir_path: str) -> list[dict]:
 
     result = []
     for root, dirs, files in os.walk(dir_path):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        dirs[:] = [d for d in dirs if not is_hidden_dir(d)]
         for name in sorted(files):
             ext = os.path.splitext(name)[1].lower()
             if ext in AUDIO_EXTS:
@@ -87,7 +92,7 @@ def search_audio_files(dir_path: str, query: str = "", metadata_filters: dict | 
     needs_metadata = bool(q or filters)
     results = []
     for root, dirs, files in os.walk(dir_path):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        dirs[:] = [d for d in dirs if not is_hidden_dir(d)]
         for name in sorted(files):
             ext = os.path.splitext(name)[1].lower()
             if ext not in AUDIO_EXTS:
@@ -295,6 +300,7 @@ def rename_files(files: list[str], fmt: str) -> list[dict]:
                     track_number=updated_meta.get("track_number", 0),
                     disc_number=updated_meta.get("disc_number", 0),
                 ))
+                result["tags"] = {k: updated_meta.get(k, "") for k in ("title", "artist", "album")}
             except Exception as e:
                 result["error"] = f"Renamed successfully, but metadata update failed: {e}"
         except Exception as e:

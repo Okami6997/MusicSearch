@@ -1595,6 +1595,14 @@ def analyze_batch():
     return jsonify(results)
 
 
+def _move_in_history(old_path: str, new_path: str, tags: dict | None = None) -> None:
+    # The file is already changed, so a history error must not fail the request.
+    try:
+        history.move_download(old_path, new_path, tags)
+    except Exception:
+        app.logger.exception("Could not update the download history")
+
+
 # ── Resample routes ──────────────────────────────────────────
 
 @app.route("/api/resample", methods=["POST"])
@@ -1620,6 +1628,9 @@ def resample_files():
         if delete_original:
             details.append("Delete originals: Yes")
         history.add_operation("resample", files, ", ".join(details))
+        for r in results:
+            if r.get("original_deleted"):
+                _move_in_history(r["input_file"], r["output_file"])
         return jsonify(results)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1807,6 +1818,9 @@ def files_rename():
         return jsonify({"error": "files required"}), 400
     data = filemanager.rename_files(files, fmt)
     history.add_operation("rename", files, f"Format: {fmt}")
+    for r in data:
+        if r["success"]:
+            _move_in_history(r["old_path"], r["new_path"], r.get("tags"))
     return jsonify(data)
 
 
@@ -1830,7 +1844,21 @@ def files_delete():
 
 @app.route("/api/history/downloads", methods=["GET"])
 def history_downloads():
-    return jsonify(history.get_downloads())
+    items = history.get_downloads()
+    if request.args.get("existing") != "1":
+        return jsonify(items)
+    root = os.path.join(os.path.abspath(settings["output_dir"]), "")
+    found = []
+    for item in items:
+        path = item["path"]
+        if path and os.path.abspath(path).startswith(root) and os.path.isfile(path):
+            folders = os.path.dirname(os.path.abspath(path))[len(root):].split(os.sep)
+            if any(map(filemanager.is_hidden_dir, folders)):
+                continue  # the Library does not show it
+            found.append(item)
+            if len(found) == 500:
+                break
+    return jsonify(found)
 
 
 @app.route("/api/history/downloads/clear", methods=["POST"])

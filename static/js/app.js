@@ -1525,7 +1525,7 @@
     async function loadRecent() {
         let downloads = [];
         try {
-            const data = await (await fetch("/api/history/downloads")).json();
+            const data = await (await fetch("/api/history/downloads?existing=1")).json();
             if (Array.isArray(data)) downloads = data;
         } catch (e) { /* the hint shows */ }
         renderRecent(downloads);

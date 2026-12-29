@@ -132,6 +132,61 @@ class DeleteTests(ApiTestCase):
         self.assertFalse(os.path.exists(path))
 
 
+class DownloadHistoryTests(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        history = app_module.history
+        patcher = patch.object(history, "_db", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        history.init_db(os.path.join(self.tmp, "history.db"))
+        self.addCleanup(history._db.close)
+        self.music = os.path.join(self.tmp, "music")
+        app_module.settings["output_dir"] = self.music
+
+    def add(self, *parts):
+        path = os.path.join(self.tmp, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(b"x")
+        app_module.history.add_download({"title": "Old", "album": "Album", "path": path})
+        return path
+
+    def entries(self, query=""):
+        return self.send("GET", "/api/history/downloads" + query).get_json()
+
+    def test_only_existing_files_of_the_download_folder(self):
+        kept = self.add("music", "a.flac")
+        os.remove(self.add("music", "gone.flac"))
+        self.add("elsewhere", "b.flac")
+        self.add("music2", "c.flac")
+        self.add("music", ".38 Special", "d.flac")
+        dots = self.add("music", "...And Justice for All", "e.flac")
+        app_module.history.add_download({"path": ""})
+        self.assertCountEqual([e["path"] for e in self.entries("?existing=1")], [kept, dots])
+        self.assertEqual(len(self.entries()), 7)
+
+    def test_path_follows_rename_and_conversion(self):
+        old = self.add("music", "a.flac")
+        app_module.history.add_download({"album": "Stale", "path": os.path.join(self.music, "New.flac")})
+        before = self.entries()
+        with patch.object(app_module.filemanager, "read_audio_metadata", side_effect=OSError("broken")):
+            self.send("POST", "/api/files/rename", json={"files": [old], "format": "{title}"})
+        self.assertEqual(self.entries(), before)
+        meta = {"title": "New", "artist": "Artist", "album": "Album"}
+        with patch.object(app_module.filemanager, "read_audio_metadata", return_value=meta), \
+                patch.object(app_module.filemanager, "embed_metadata"):
+            renamed = self.send("POST", "/api/files/rename", json={"files": [old], "format": "{title}"}).get_json()[0]
+        [entry] = self.entries("?existing=1")  # the stale entry does not come back
+        self.assertEqual((entry["path"], entry["title"]), (renamed["new_path"], "New"))
+
+        converted = os.path.join(self.music, "192", "New.mp3")
+        result = {"input_file": entry["path"], "output_file": converted, "success": True, "original_deleted": True}
+        with patch.object(app_module.resample, "resample_audio", return_value=[result]):
+            self.send("POST", "/api/resample", json={"files": [entry["path"]], "bit_depth": "24"})
+        self.assertCountEqual([(e["path"], e["format"]) for e in self.entries()], [(converted, "MP3"), ("", "")])
+
+
 class SettingsFileTests(ApiTestCase):
     def settings_path(self, data_dir):
         spec = importlib.util.spec_from_file_location("app_settings_probe", app_module.__file__)
