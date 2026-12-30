@@ -2,6 +2,8 @@
 
 const test = require("node:test");
 const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
 const { extract, section, fakeElement, load: loadApp } = require("./helpers");
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -264,4 +266,10 @@ test("only a 404 makes the button grey", async () => {
         app.window.sfTogglePreview("/api/song-preview?title=Song", btn);
         assert.strictEqual(player.plays, [404, 400].includes(status) ? 1 : 2);
     }
+});
+
+test("the style of the page loader does not change the size of a loading button", () => {
+    const css = fs.readFileSync(path.join(__dirname, "../static/css/style.css"), "utf8");
+    // The button has the class "loading" too.
+    assert.doesNotMatch(css, /(^|[,}\s])\.loading\b[^{}]*\{[^}]*padding/m);
 });
