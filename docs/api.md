@@ -80,6 +80,8 @@ curl -X POST http://localhost:3000/api/download \
 | GET | `/api/files/audio` | `path`, optional `offset`, `limit` | Lists the audio files of a folder and its subfolders, with their tags. |
 | GET | `/api/files/search` | `path`, optional `q`, `title`, `artist`, `album`, `album_artist`, `year`, `offset`, `limit` | Searches audio files by name or tag. |
 | POST | `/api/files/metadata` | `path` | Reads the tags of one file. |
+| GET | `/api/files/stream` | `path` | Sends an audio file of the download folder, with range requests. Other paths give 404. |
+| GET | `/api/files/cover` | `path` | Sends the embedded cover (JPEG, PNG or WebP) of an audio file of the download folder. No cover gives 404. |
 | POST | `/api/files/rename/preview` | `files`, `format` | Shows the new names. |
 | POST | `/api/files/rename` | `files`, `format` | Renames files and updates their tags. |
 | POST | `/api/files/delete` | `files` | Deletes audio files. Other file types are refused. |

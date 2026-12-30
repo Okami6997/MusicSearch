@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>SongsFetch</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%23c2410c'/%3E%3Cpath d='M9 7l8 5-8 5z' fill='%23fff'/%3E%3C/svg%3E">
-    <link rel="stylesheet" href="/static/css/style.css?v=20261229c">
+    <link rel="stylesheet" href="/static/css/style.css?v=20261230a">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.5/socket.io.min.js"></script>
 </head>
 <body>
@@ -470,9 +470,30 @@
 <!-- Preview Audio Player -->
 <audio id="preview-player" preload="none"></audio>
 
+<!-- Music Player -->
+<audio id="music-player" preload="none"></audio>
+<section id="player" class="player hidden" aria-label="Player">
+    <img id="player-cover" class="track-cover" alt="">
+    <div class="player-text">
+        <div id="player-title" class="track-title"></div>
+        <div id="player-artist" class="track-artist"></div>
+    </div>
+    <div class="player-buttons">
+        <button type="button" id="player-previous" class="icon-btn" aria-label="Previous" title="Previous"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M19 4 9 12l10 8zM5 4h3v16H5z"/></svg></button>
+        <button type="button" id="player-play" class="icon-btn" aria-label="Play" title="Play"><svg id="player-play-icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="6 3 20 12 6 21 6 3"/></svg></button>
+        <button type="button" id="player-next" class="icon-btn" aria-label="Next" title="Next"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="m5 4 10 8-10 8zM16 4h3v16h-3z"/></svg></button>
+    </div>
+    <div class="player-seek">
+        <span id="player-time">0:00</span>
+        <input type="range" id="player-seek" min="0" max="0" step="1" value="0" aria-label="Position in the track" disabled>
+        <span id="player-length">0:00</span>
+    </div>
+    <button type="button" id="player-close" class="icon-btn" aria-label="Close player" title="Close player"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+</section>
+
 <!-- Toast -->
 <div id="toast-container" class="toast-container" role="status"></div>
 
-<script src="/static/js/app.js?v=20261229d"></script>
+<script src="/static/js/app.js?v=20261230a"></script>
 </body>
 </html>

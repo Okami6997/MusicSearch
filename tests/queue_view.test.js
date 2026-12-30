@@ -6,7 +6,7 @@ const { section, load: loadApp } = require("./helpers");
 
 function load() {
     const posts = [], handlers = {};
-    const app = loadApp(["renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText", "window._sfRetryTask"], {
+    const app = loadApp(["renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText", "playBtn", "PLAY_PATH", "window._sfRetryTask"], {
         queueData: [], queueModal: { classList: { contains: () => false } },
         socket: { on: (name, fn) => { handlers[name] = fn; } },
         refreshProviderHealth() {}, updateQueueBadge() {}, refreshQueue: async () => {},
