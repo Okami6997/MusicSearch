@@ -1671,12 +1671,15 @@
         patchQueue(list, [...queueData].sort((a, b) => queueGroup(a) - queueGroup(b)).map(queueRow).join(""));
     }
 
+    // The text that the server gives a download that found its song in the library.
+    const IN_LIBRARY = "Already in your library";
+
     function queueRow(t) {
         const title = esc(t.title || t.url || t.isrc);
         // The server joins one reason for each source with "; ".
         const reasons = t.error && ["failed", "downloading"].includes(t.status) ? String(t.error).split("; ") : [];
         // A completed download can carry a note, for example a failed MP3 conversion with the ffmpeg text.
-        const note = t.status === "completed" && t.error ? String(t.error) : "";
+        const note = t.status === "completed" && t.error && t.error !== IN_LIBRARY ? String(t.error) : "";
         const short = note.replace(/\s+/g, " ");
         const button = (action, label, extra, icon) =>
             `<button type="button" class="btn-stop-task${extra}" title="${label}" aria-label="${label}: ${title}" onclick="window.${action}('${escJs(t.id)}')"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg></button>`;
@@ -1738,7 +1741,7 @@
             case "converting": return "Converting";
             case "resampling": return "Converting to Hi-Res";
             case "embedding": return "Writing tags";
-            case "completed": return `Done${t.source ? ", from " + t.source : ""}`;
+            case "completed": return t.error === IN_LIBRARY ? IN_LIBRARY : `Done${t.source ? ", from " + t.source : ""}`;
             case "failed": return "Failed"
                 + (t.retry_at ? `, next try at ${new Date(t.retry_at * 1000).toLocaleTimeString()}` : "");
             case "cancelled": return "Stopped";
@@ -1763,7 +1766,8 @@
         if (!queueModal.classList.contains("hidden")) refreshProviderHealth();
         updateQueueBadge();
         if (data.status === "completed") {
-            toast(`"${data.title || data.url}" downloaded`, "success");
+            if (data.error === IN_LIBRARY) toast(`"${data.title || data.url}" is already in your library`, "info");
+            else toast(`"${data.title || data.url}" downloaded`, "success");
             // Refresh history if on history page
             if ($("#page-history").classList.contains("active")) loadHistory();
         }

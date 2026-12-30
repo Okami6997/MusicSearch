@@ -1,14 +1,16 @@
 """Download orchestrator - manages downloads from multiple sources."""
 
+import errno
 import os
 import re
 import shutil
 import tempfile
 import time
 import traceback
+import unicodedata
 import uuid
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from threading import Lock, Thread, Timer, main_thread
 from typing import Callable, Optional
@@ -20,6 +22,7 @@ from .amazon import AmazonDownloader
 from .analysis import validate_download_duration
 from .applemusic import AppleMusicDownloader
 from .deezer import DeezerDownloader
+from .filemanager import read_audio_metadata
 from .history import add_download
 from .lyrics import LyricsClient
 from .metadata import Metadata, download_cover, embed_metadata
@@ -52,6 +55,14 @@ class DownloadStatus(str, Enum):
 
 class _CancelledError(Exception):
     """Raised internally when a task is cancelled."""
+
+
+class _InLibrary(Exception):
+    """Raised internally when the library has the song of a task."""
+
+    def __init__(self, path: str):
+        super().__init__(path)
+        self.path = path
 
 
 _FINISHED = (DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED)
@@ -140,6 +151,7 @@ class DownloadManager:
         self.on_progress = on_progress
         self.tasks: OrderedDict[str, DownloadTask] = OrderedDict()
         self._lock = Lock()
+        self._library_lock = Lock()  # one file at a time gets its final name
         self._workers = 0
         self.tidal = TidalDownloader()
         self.qobuz = QobuzDownloader()
@@ -628,65 +640,27 @@ class DownloadManager:
                 self._notify(task)
 
             print(f"[Download] Starting download for '{task.title}' — links: {links}")
-            filepath = self._download(task, links, isrc, progress_cb)
-            to_mp3 = task.options.get("format") == "mp3"
-            work_dir = os.path.dirname(filepath) if to_mp3 else ""
-            if not os.path.basename(work_dir).startswith(".download-"):
-                work_dir = ""
             try:
-                task.error = ""
-
-                self._check_cancelled(task)
-
-                # Auto-resample to 192kHz/24-bit if enabled
-                # A lossy file stays as it is: a FLAC of it is larger, not better.
-                resample = task.options.get("resample", self.auto_resample)
-                if resample and not to_mp3 and filepath.endswith(".flac"):
-                    task.status = DownloadStatus.RESAMPLING
-                    self._notify(task)
-                    from .resample import resample_inplace
-                    filepath = resample_inplace(filepath)
-                    self._check_cancelled(task)
-
-                quality = task.options.get("quality", self.quality)
-                if to_mp3 and not filepath.endswith(".mp3"):
-                    task.status = DownloadStatus.CONVERTING
-                    self._notify(task)
-                    from .resample import convert_to_mp3
-                    try:
-                        filepath = convert_to_mp3(filepath)
-                        quality = "320 kbps"
-                    except Exception as e:
-                        # A retry would download the file again, so keep what is there.
-                        traceback.print_exc()
-                        task.error = f"MP3 conversion failed, kept the original file: {e}"
-                    self._check_cancelled(task)
-
-                if work_dir:
-                    filepath = self._leave_work_dir(filepath, task)
-            finally:
-                if work_dir:
-                    shutil.rmtree(work_dir, ignore_errors=True)
-
-            task.status = DownloadStatus.EMBEDDING
-            task.progress = 100
-            self._notify(task)
-
-            self._embed(filepath, task, isrc)
-
-            task.output_path = filepath
-
-            # Save to history
-            fmt = os.path.splitext(filepath)[1][1:].upper()
-            try:
-                add_download({
-                    "url": task.url, "title": task.title,
-                    "artist": task.artist, "album": task.album,
-                    "cover_url": task.cover_url, "quality": quality,
-                    "format": fmt, "path": filepath, "source": task.source,
-                })
-            except Exception:
-                pass
+                task.output_path, quality = self._fetch_file(task, links, isrc, progress_cb)
+            except _InLibrary as found:
+                task.output_path, task.source = found.path, ""
+                task.error = "Already in your library"
+                task.progress = 100
+                # In a batch it waits for the earlier tracks, like a tagged file.
+                task.status = DownloadStatus.EMBEDDING
+                self._notify(task)
+            else:
+                # Save to history
+                fmt = os.path.splitext(task.output_path)[1][1:].upper()
+                try:
+                    add_download({
+                        "url": task.url, "title": task.title,
+                        "artist": task.artist, "album": task.album,
+                        "cover_url": task.cover_url, "quality": quality,
+                        "format": fmt, "path": task.output_path, "source": task.source,
+                    })
+                except Exception:
+                    pass
 
             # Batch-ordered completion: buffer and flush in sequence order
             if task.batch_id:
@@ -713,6 +687,63 @@ class DownloadManager:
                 with self._lock:
                     self._set_failed(task)
                 self._notify(task)
+
+    def _fetch_file(self, task: DownloadTask, links: dict, isrc: str,
+                    progress_cb) -> tuple[str, str]:
+        """Download, convert and tag a file in a work folder, then give it its final name.
+
+        Returns the path and the quality.
+        """
+        filepath = self._download(task, links, isrc, progress_cb)
+        work_dir = os.path.dirname(filepath)
+        try:
+            task.error = ""
+
+            self._check_cancelled(task)
+
+            # Auto-resample to 192kHz/24-bit if enabled
+            # A lossy file stays as it is: a FLAC of it is larger, not better.
+            to_mp3 = task.options.get("format") == "mp3"
+            resample = task.options.get("resample", self.auto_resample)
+            if resample and not to_mp3 and filepath.endswith(".flac"):
+                task.status = DownloadStatus.RESAMPLING
+                self._notify(task)
+                from .resample import resample_inplace
+                try:
+                    filepath = resample_inplace(filepath)
+                except Exception as e:
+                    if not self._is_audio(filepath):
+                        raise
+                    traceback.print_exc()
+                    task.error = f"Hi-Res conversion failed, kept the original file: {e}"
+                self._check_cancelled(task)
+
+            quality = task.options.get("quality", self.quality)
+            if to_mp3 and not filepath.endswith(".mp3"):
+                task.status = DownloadStatus.CONVERTING
+                self._notify(task)
+                from .resample import convert_to_mp3
+                try:
+                    filepath = convert_to_mp3(filepath)
+                    quality = "320 kbps"
+                except Exception as e:
+                    # A retry would download the file again, so keep what is there.
+                    traceback.print_exc()
+                    task.error = f"MP3 conversion failed, kept the original file: {e}"
+                self._check_cancelled(task)
+
+            task.status = DownloadStatus.EMBEDDING
+            task.progress = 100
+            self._notify(task)
+            self._embed(filepath, task, isrc)
+            self._check_cancelled(task)
+
+            # The last step: the library never shows a half file.
+            return self._move_into_library(filepath, task), quality
+        finally:
+            # Never the folder of a file that comes from another place.
+            if os.path.basename(work_dir).startswith(".download-"):
+                shutil.rmtree(work_dir, ignore_errors=True)
 
     @staticmethod
     def _has_real_title(task: 'DownloadTask') -> bool:
@@ -757,6 +788,9 @@ class DownloadManager:
 
         album_dir, stem = self._target(task)
         filename = f"{stem}.flac"
+        existing = self._in_library(task, ".mp3" if task.options.get("format") == "mp3" else ".flac")
+        if existing:
+            raise _InLibrary(existing)
         os.makedirs(album_dir, exist_ok=True)
 
         sources = self._ordered_sources(links, isrc, task)
@@ -766,14 +800,17 @@ class DownloadManager:
         print(f"[Download] '{task.title}' — available links: Tidal={bool(links.get('tidal_url'))} Spotify={bool(links.get('spotify_url'))} Deezer={bool(links.get('deezer_url'))} Qobuz={bool(isrc)} Amazon={bool(links.get('amazon_url'))} YouTube={bool(links.get('youtube_url'))} SoundCloud={bool(links.get('soundcloud_url'))}")
         print(f"[Download] '{task.title}' — source order: {[n for n,_ in sources]}")
 
-        # An MP3 task removes its source file, so that must not be a file of the user.
-        to_mp3 = task.options.get("format") == "mp3"
         for name, fn in sources:
             print(f"[Download] '{task.title}' — trying {name}…")
-            work_dir = tempfile.mkdtemp(prefix=".download-", dir=album_dir) if to_mp3 else album_dir
+            # A source writes only here, so it cannot replace or remove a file of the library.
+            work_dir = tempfile.mkdtemp(prefix=".download-", dir=album_dir)
             keep = False
             try:
                 path = fn(work_dir, filename, progress_cb)
+                with open(path, "rb") as f:
+                    # A gateway can send a web page or JSON with status 200.
+                    if f.read(64).lstrip()[:1] in (b"<", b"{", b""):
+                        raise ValueError("The source sent an error page")
                 # Validate duration to reject preview/sample clips before accepting
                 if self.validate_duration and expected_sec > 0:
                     valid, err_msg = validate_download_duration(path, expected_sec)
@@ -782,16 +819,10 @@ class DownloadManager:
                         task.error = f"Preview from {name}, retrying…"
                         self._notify(task)
                         task.error = ""
-                        try:
-                            os.remove(path)
-                        except Exception:
-                            pass
                         errors.append(f"{name}: {err_msg}")
                         continue
                 if not (self._has_real_title(task) and task.artist and task.album):
-                    # An MP3 task moves its file later, in _leave_work_dir.
-                    if self._populate_task_from_embedded_metadata(path, task) and not to_mp3:
-                        path = self._move_to_task_path(path, task)
+                    self._populate_task_from_embedded_metadata(path, task)
                 task.source = name
                 keep = True
                 return path
@@ -804,7 +835,7 @@ class DownloadManager:
                 self._notify(task)
                 errors.append(f"{name}: {self._short_reason(e)}")
             finally:
-                if to_mp3 and not keep:
+                if not keep:
                     shutil.rmtree(work_dir, ignore_errors=True)
 
         raise ValueError("; ".join(errors) or "No source has this track")
@@ -818,18 +849,6 @@ class DownloadManager:
         text = re.sub(r"\s*(?:for url: ?)?https?://\S+|\w+Pool\(host=[^)]*\):? ?", "", text).strip()
         return (text or type(exc).__name__).splitlines()[0][:120]
 
-    def _leave_work_dir(self, filepath: str, task: DownloadTask) -> str:
-        """Move the file of an MP3 task to a free name in its album folder."""
-        # The lock stops two tasks from taking the same free name.
-        with self._lock:
-            if self._has_real_title(task):
-                return self._move_to_task_path(filepath, task)
-            album_dir = os.path.dirname(os.path.dirname(filepath))
-            stem, ext = os.path.splitext(os.path.basename(filepath))
-            target = YouTubeDownloader._free_path(os.path.join(album_dir, stem), ext)
-            os.replace(filepath, target)
-            return target
-
     def _target(self, task: DownloadTask) -> tuple[str, str]:
         """The album folder of a task and the file name without extension."""
         # Lidarr-compatible layout: Artist / Album (Year) / track - Title
@@ -840,6 +859,78 @@ class DownloadManager:
         if task.track_number:
             title = f"{task.track_number:02d} - {title}"
         return os.path.join(self.output_dir, artist, f"{album} ({year})" if year else album), title
+
+    def _in_library(self, task: DownloadTask, ext: str) -> str:
+        """The file that the library has under the name of the task, or ""."""
+        # Without a title or an ISRC the name is "track", which says nothing about the song.
+        if not (self._has_real_title(task) or task.isrc):
+            return ""
+        album_dir, stem = self._target(task)
+        # Older versions used the folder of the artist for each track of an album.
+        artist_dir = self._target(replace(task, album_artist=""))[0]
+        for folder in dict.fromkeys((album_dir, artist_dir)):
+            path = self._find(folder, stem + ext)
+            if path and self._other_disc(path, task):
+                path = self._find(folder, f"{stem} (Disc {task.disc_number}){ext}")
+            if path:
+                return path
+        return ""
+
+    @staticmethod
+    def _find(folder: str, name: str) -> str:
+        """The path of a file in any letter case, or ""."""
+        def key(text):
+            # macOS can store an accent as a character of its own.
+            return unicodedata.normalize("NFC", text).lower()
+
+        try:
+            return next((os.path.join(folder, n) for n in os.listdir(folder) if key(n) == key(name)), "")
+        except OSError:
+            return ""
+
+    @staticmethod
+    def _is_audio(path: str) -> bool:
+        try:
+            return MutagenFile(path) is not None
+        except Exception:
+            return False
+
+    @staticmethod
+    def _other_disc(path: str, task: DownloadTask) -> bool:
+        """Disc 1 and disc 2 can both have an "01 - Intro"."""
+        try:
+            disc = read_audio_metadata(path)["disc_number"]
+        except Exception:
+            return False
+        return bool(disc and task.disc_number and disc != task.disc_number)
+
+    def _move_into_library(self, filepath: str, task: DownloadTask) -> str:
+        """Give a finished file its final name. An existing file is never replaced."""
+        ext = os.path.splitext(filepath)[1] or ".flac"
+        album_dir, stem = self._target(task)
+        # The lock stops two tasks from taking the same name.
+        with self._library_lock:
+            os.makedirs(album_dir, exist_ok=True)
+            existing = self._in_library(task, ext)
+            if existing:
+                raise _InLibrary(existing)
+            other = self._find(album_dir, stem + ext)
+            if other and self._other_disc(other, task):
+                stem += f" (Disc {task.disc_number})"
+            target = YouTubeDownloader._free_path(os.path.join(album_dir, stem), ext)
+            try:
+                os.replace(filepath, target)
+            except OSError as e:
+                if e.errno != errno.EXDEV:
+                    raise
+                # A pooled file system: copy next to the target, so no half file shows.
+                staging = tempfile.mkdtemp(prefix=".download-", dir=album_dir)
+                try:
+                    copy = shutil.copyfile(filepath, os.path.join(staging, "copy" + ext))
+                    os.replace(copy, target)
+                finally:
+                    shutil.rmtree(staging, ignore_errors=True)
+            return target
 
     def _ordered_sources(self, links: dict, isrc: str, task: DownloadTask):
         sources = []
@@ -1101,14 +1192,14 @@ class DownloadManager:
             if cover_path and os.path.exists(cover_path):
                 os.remove(cover_path)
 
-    def _populate_task_from_embedded_metadata(self, filepath: str, task: DownloadTask) -> bool:
+    def _populate_task_from_embedded_metadata(self, filepath: str, task: DownloadTask) -> None:
         try:
             audio = MutagenFile(filepath)
             tags = getattr(audio, "tags", None)
             if not tags:
-                return False
+                return
         except Exception:
-            return False
+            return
 
         def first_tag(*names: str) -> str:
             for name in names:
@@ -1132,7 +1223,6 @@ class DownloadManager:
             return ""
 
         try:
-            changed = False
             title = first_tag("TITLE", "title", "©nam")
             artist = first_tag("ARTIST", "artist", "albumartist", "©ART")
             album = first_tag("ALBUM", "album", "©alb")
@@ -1141,32 +1231,12 @@ class DownloadManager:
             has_real = DownloadManager._has_real_title(task)
             if title and not has_real:
                 task.title = title
-                changed = True
             if artist and not task.artist:
                 task.artist = artist
-                changed = True
             if album and not task.album:
                 task.album = album
-                changed = True
-            return changed
         except Exception:
-            return False
-
-    def _move_to_task_path(self, filepath: str, task: DownloadTask) -> str:
-        ext = os.path.splitext(filepath)[1] or ".flac"
-        target_dir, stem = self._target(task)
-        os.makedirs(target_dir, exist_ok=True)
-        target_path = os.path.join(target_dir, stem + ext)
-        if os.path.abspath(target_path) == os.path.abspath(filepath):
-            return filepath
-        if os.path.exists(target_path):
-            base, ext = os.path.splitext(target_path)
-            counter = 1
-            while os.path.exists(f"{base} ({counter}){ext}"):
-                counter += 1
-            target_path = f"{base} ({counter}){ext}"
-        os.replace(filepath, target_path)
-        return target_path
+            pass
 
     def _notify(self, task: DownloadTask):
         if self.on_progress:
@@ -1179,4 +1249,5 @@ class DownloadManager:
     def _safe_name(name: str) -> str:
         for c in '<>:"/\\|?*':
             name = name.replace(c, "")
-        return name.strip()[:200]
+        name = name.strip()[:200]
+        return "_" if name in (".", "..") else name  # these two are folders, not names

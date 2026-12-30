@@ -13,7 +13,7 @@ from backend.downloader import DownloadStatus, DownloadTask
 from backend.filemanager import delete_files, list_audio_files, read_audio_metadata, rename_files, search_audio_files
 from backend.metadata import Metadata, embed_metadata
 from backend.youtube import YouTubeDownloader
-from helpers import TestCase, write_file, write_opus
+from helpers import TestCase, write_file, write_opus, write_work_file
 
 
 class FormatTestCase(TestCase):
@@ -147,11 +147,12 @@ class DownloadFormatTests(FormatTestCase):
         resample = self.start("backend.resample.resample_inplace", side_effect=lambda path: path)
         manager._embed = lambda *a: None
         for name in ("a.opus", "a.m4a", "a.mp3", "a.flac"):
-            manager._download = lambda *a: self.path(name)
+            path = write_work_file(self.tmp, name)
+            manager._download = lambda *a: path
             task = DownloadTask(id=name, title="t", artist="a")
             manager._process(task)
             self.assertEqual(task.status, DownloadStatus.COMPLETED)
-        resample.assert_called_once_with(self.path("a.flac"))
+        resample.assert_called_once_with(path)
         self.assertEqual([c.args[0]["format"] for c in self.history.call_args_list], ["OPUS", "M4A", "MP3", "FLAC"])
 
     def test_resampled_opus_keeps_its_tags(self):

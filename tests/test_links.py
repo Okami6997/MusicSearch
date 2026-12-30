@@ -9,7 +9,7 @@ from backend.downloader import DownloadManager, DownloadTask
 from backend.songlink import SongLinkClient, is_music_url, parse_music_url
 from backend.spotify import SpotifyDownloader
 from backend.youtube import VIDEO_ID
-from helpers import TestCase, fake_response, run_in_threads
+from helpers import TestCase, fake_response, run_in_threads, write_work_file
 
 SPOTIFY = "https://open.spotify.com/track/69kOkLUCkxIZYexIgSG8rq"
 DEEZER = "https://www.deezer.com/track/67238735"
@@ -714,12 +714,13 @@ class SourceTests(ClientTestCase):
 class DownloaderTests(ClientTestCase):
     def setUp(self):
         super().setUp()
-        self.manager = DownloadManager()
+        self.manager = DownloadManager(self.temp_dir())
         self.manager.songlink = self.client
         self.manager.auto_resample = False
         self.start_object(self.manager, "_embed")
         self.start_object(self.manager, "_notify")
-        self.download = self.start_object(self.manager, "_download", return_value="/tmp/x.flac")
+        self.download = self.start_object(
+            self.manager, "_download", side_effect=lambda *a: write_work_file(self.manager.output_dir, "x.flac"))
         self.start("backend.downloader.add_download")
 
     def deezer_answers(self, **track):

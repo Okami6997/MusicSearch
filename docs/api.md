@@ -54,7 +54,7 @@ All fields of `options` are optional.
 | `cover` | `true`, `false` | `true` |
 | `details` | `true`, `false` (genre, label and year from MusicBrainz) | `true` |
 
-A wrong name or value gives status 400. If a conversion to MP3 fails, the application keeps the original file, and the `error` field of the task contains the reason.
+A wrong name or value gives status 400. A completed task can have a text in its `error` field. If a conversion to MP3 or to Hi-Res fails, the application keeps the original file, and `error` contains the reason. If the song is already in your library, `error` is `Already in your library`.
 
 ```bash
 curl -X POST http://localhost:3000/api/download \

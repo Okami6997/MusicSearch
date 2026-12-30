@@ -88,6 +88,19 @@ def write_file(path, data=b"x"):
     return path
 
 
+def write_work_file(folder, name, data=b"audio"):
+    """A downloaded file: it is in a work folder of its own."""
+    return write_file(os.path.join(tempfile.mkdtemp(prefix=".download-", dir=folder), name), data)
+
+
+def write_flac(path, seconds):
+    """A FLAC file without audio data. Its header gives the length, and it takes tags."""
+    rate = 44100
+    info = struct.pack(">HH", 4096, 4096) + bytes(6)
+    info += (rate << 44 | 1 << 41 | 15 << 36 | rate * seconds).to_bytes(8, "big") + bytes(16)
+    return write_file(path, b"fLaC" + b"\x80\x00\x00\x22" + info)
+
+
 def write_opus(path):
     """The smallest valid Ogg Opus file: header, empty tags, one silent packet."""
     packets = (b"OpusHead" + struct.pack("<BBHIhB", 1, 2, 312, 48000, 0, 0),

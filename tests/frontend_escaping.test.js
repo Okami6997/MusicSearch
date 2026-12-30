@@ -8,7 +8,7 @@ const helpers = require("./helpers");
 const HELPERS = ["serviceBadge", "fmtDuration", "fmtSize", "previewBtn", "_previewUrl", "_noPreview",
     "coverImg", "_plural", "_optionsBtn", "_trackButtons", "playBtn", "PLAY_PATH"];
 const FILES = ["renderFileRow", "renderFileMetaSummary", "fileFormat", "emptyState"];
-const QUEUE = ["renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText"];
+const QUEUE = ["IN_LIBRARY", "renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText"];
 const FOLDERS = { files: { input: "#files-path", list: "#files-list" }, analysis: { input: "#analysis-path", list: "#analysis-files" }, resample: { input: "#resample-dir", list: "#resample-files" } };
 
 // A toast here means an error that a renderer caught.
