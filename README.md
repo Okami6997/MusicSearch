@@ -119,7 +119,7 @@ Start the container and open http://localhost:3000:
 docker compose up -d
 ```
 
-`/music` contains the downloads. `/data` contains the history, the settings and the source list.
+`/music` contains the downloads. `/data` contains the history, the settings, the source list, the download queue and the schedules.
 
 To update, run:
 
@@ -167,7 +167,7 @@ The web interface saves these settings:
 | Variable | Description |
 |----------|-------------|
 | `SONGSFETCH_OUTPUT_DIR` | Default download folder. The folder in the settings has priority. |
-| `SONGSFETCH_DATA_DIR` | Folder for the history, the settings and the source list. The Docker image uses `/data`. |
+| `SONGSFETCH_DATA_DIR` | Folder for the history, the settings, the source list, the download queue and the schedules. The Docker image uses `/data`. |
 | `SONGSFETCH_HOST` | Address for `python app.py`. The default is `127.0.0.1`. Docker does not use it. |
 | `QOBUZ_AUTH_TOKEN` | Your own Qobuz user token for direct requests. |
 | `AMAZON_DEBUG_KEY` | Replaces the built-in value that one Amazon Music gateway needs. |

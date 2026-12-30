@@ -84,6 +84,8 @@ DEFAULT_DIR = os.environ.get("SONGSFETCH_OUTPUT_DIR") or os.path.join(os.path.ex
 SETTINGS_FILE = os.path.join(
     os.environ.get("SONGSFETCH_DATA_DIR") or os.path.dirname(__file__), ".songsfetch-settings.json"
 )
+QUEUE_FILE = os.path.join(os.path.dirname(SETTINGS_FILE), ".songsfetch-queue.json")
+QUEUE_SAVE_INTERVAL = 1  # seconds
 DEFAULT_SETTINGS = {
     "output_dir": DEFAULT_DIR,
     "preferred_source": "tidal",
@@ -96,6 +98,9 @@ scheduler_jobs: dict[str, dict] = {}
 scheduler_lock = Lock()
 _scheduler_running = False
 _scheduler_thread: Thread | None = None
+# The text that the queue file has. No file is the same as an empty queue.
+_queue_written = json.dumps({"downloads": [], "schedules": []})
+_queue_error = ""
 
 
 def _load_settings() -> dict:
@@ -116,6 +121,72 @@ def _save_settings() -> None:
             json.dump(settings, fh, indent=2, sort_keys=True)
     except Exception as e:
         app.logger.warning("Could not save settings to %s: %s", SETTINGS_FILE, e)
+
+
+def _write_file(path: str, text: str) -> None:
+    """Replace a file as a whole: a stop in the middle leaves the old one."""
+    temp = path + ".tmp"
+    with open(temp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(temp, path)
+
+
+def _save_queue() -> None:
+    """Write the download queue and the schedules, if they changed."""
+    global _queue_written, _queue_error
+    try:
+        with scheduler_lock:
+            # A completed job is in the operations history.
+            schedules = [dict(j) for j in scheduler_jobs.values() if j["status"] != "completed"]
+        text = json.dumps({"downloads": download_manager.saved_tasks(), "schedules": schedules})
+        if text != _queue_written:
+            _run_off_main_thread(_write_file, QUEUE_FILE, text)
+            _queue_written = text
+        _queue_error = ""
+    except Exception as e:
+        if str(e) != _queue_error:
+            _queue_error = str(e)
+            app.logger.warning("Could not save the queue to %s: %s", QUEUE_FILE, e)
+
+
+def _restore_queue() -> None:
+    global _queue_written
+    try:
+        with open(QUEUE_FILE, "r", encoding="utf-8") as fh:
+            text = fh.read()
+        data = json.loads(text)
+        downloads, schedules = data["downloads"], data["schedules"]
+        if not (isinstance(downloads, list) and isinstance(schedules, list)):
+            raise ValueError("not a queue file")
+    except FileNotFoundError:
+        return
+    except Exception as e:
+        app.logger.warning("Could not read the queue from %s: %s", QUEUE_FILE, e)
+        return
+    _queue_written = text
+    for saved in schedules:
+        try:
+            job = dict(saved)
+            # A job without these would stop the scheduler or the list of jobs.
+            datetime.fromtimestamp(job["run_at"])
+            job["name"], job["files"], job["sample_rate"], job["bit_depth"]
+            # Not again: the conversion skips an output that exists, also a half one.
+            if job["status"] in ("queued", "running"):
+                job["status"] = "failed"
+                job["error"] = "The app stopped during this conversion. The last converted files can be incomplete: delete them before you convert again."
+            scheduler_jobs[job["id"]] = job
+        except Exception as e:
+            app.logger.warning("Skipped a saved schedule: %r", e)
+    download_manager.restore_tasks(downloads)
+
+
+def _queue_saver() -> None:
+    while True:
+        # First the save: a download that stops the app at once must count, or it runs at each start.
+        _save_queue()
+        time.sleep(QUEUE_SAVE_INTERVAL)
 
 
 def _init_download_manager():
@@ -212,6 +283,12 @@ download_manager.quality = settings["quality"]
 download_manager.embed_lyrics_flag = settings["embed_lyrics"]
 download_manager.auto_resample = settings["auto_resample"]
 history.init_db()
+# In debug mode "python app.py" loads this file in two processes, and only the second one is the server.
+if __name__ != "__main__" or not app.debug or os.environ.get("WERKZEUG_RUN_MAIN"):
+    _restore_queue()
+    # Only after the restore: before it, the loop would write an empty queue over the file.
+    Thread(target=_queue_saver, daemon=True).start()
+    Thread(target=_run_off_main_thread, args=(download_manager.remove_old_work_dirs,), daemon=True).start()
 _ensure_scheduler_running()
 youtube_client = YouTubeDownloader()
 

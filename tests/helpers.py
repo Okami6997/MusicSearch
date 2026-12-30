@@ -56,6 +56,11 @@ class TestCase(unittest.TestCase):
         """A Flask test client with default settings, a temporary settings file and this manager."""
         import app as app_module  # not at the top: most test files do not load the app
 
+        # The save loop of the app runs beside the tests. A test calls self.save_queue itself.
+        # These two patches come first, so that they are undone last.
+        self.start_object(app_module, "QUEUE_FILE", os.path.join(self.temp_dir(), "queue.json"))
+        self.save_queue = app_module._save_queue
+        self.start_object(app_module, "_save_queue", lambda: None)
         self.start_object(app_module, "SETTINGS_FILE", os.path.join(self.temp_dir(), "settings.json"))
         self._patch_for_this_test(patch.dict(app_module.settings, app_module.DEFAULT_SETTINGS))
         self.start_object(app_module, "download_manager", manager)

@@ -1,15 +1,18 @@
 import base64
+import fcntl
 import os
 import shutil
 import subprocess
+import sys
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from mutagen.flac import Picture
 from mutagen.oggopus import OggOpus
 
 from backend.analysis import get_audio_duration
-from backend.downloader import DownloadStatus, DownloadTask
+from backend.downloader import DownloadStatus, DownloadTask, _CancelledError
 from backend.filemanager import delete_files, list_audio_files, read_audio_metadata, rename_files, search_audio_files
 from backend.metadata import Metadata, embed_metadata
 from backend.youtube import YouTubeDownloader
@@ -24,6 +27,41 @@ class FormatTestCase(TestCase):
         return os.path.join(self.tmp, name)
 
 
+class YtDlpStopTests(FormatTestCase):
+    def test_a_stop_ends_the_process_and_tries_no_other_way(self):
+        # As yt-dlp with FFmpeg: a second process. It holds a lock until it ends.
+        lock = open(os.path.join(self.temp_dir(), "lock"), "w")
+        self.addCleanup(lock.close)
+        child = (f"import fcntl, time; lock = open({lock.name!r}, 'w'); fcntl.flock(lock, fcntl.LOCK_EX); "
+                 "open('ready', 'w').close(); time.sleep(20)")
+        parent = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}]); time.sleep(20)"
+
+        def stop(*args):
+            if any("ready" in names for _, _, names in os.walk(self.tmp)):
+                raise _CancelledError
+
+        def child_runs():
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+
+        youtube = YouTubeDownloader()
+        self.start_object(youtube, "_ytdlp_base_cmd", return_value=[sys.executable, "-c", parent])
+        proxy = self.start_object(youtube, "_download_via_proxy")
+        started, popen = [], subprocess.Popen
+        self.start("subprocess.Popen", side_effect=lambda *a, **k: started.append(popen(*a, **k)) or started[-1])
+        with self.assertRaises(_CancelledError):
+            youtube.download_track("https://youtu.be/zAiIgYOH4Ys", self.tmp, "a.flac", stop)
+        self.assertIsNotNone(started[0].returncode)
+        deadline = time.time() + 3
+        while child_runs() and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(child_runs())
+        proxy.assert_not_called()
+        self.assertEqual(os.listdir(self.tmp), [])
+
+
 class YtDlpTests(FormatTestCase):
     def setUp(self):
         super().setUp()
@@ -36,9 +74,10 @@ class YtDlpTests(FormatTestCase):
             if self.code == 0:
                 self.assertEqual(os.path.dirname(kwargs["cwd"]), self.tmp)
                 write_opus(os.path.join(kwargs["cwd"], command[command.index("--output") + 1].replace("%(ext)s", self.ext)))
-            return subprocess.CompletedProcess(command, self.code, "", self.stderr)
+            kwargs["stderr"].write(self.stderr)
+            return MagicMock(returncode=self.code, poll=lambda: self.code)
 
-        self.start("subprocess.run", side_effect=run)
+        self.start("subprocess.Popen", side_effect=run)
 
     def test_stream_keeps_its_format(self):
         for ext in ("opus", "m4a", "mp3"):

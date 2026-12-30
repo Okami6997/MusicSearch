@@ -5,6 +5,7 @@
 .venv/
 .gitignore
 .env
+.songsfetch-*
 *.md
 music/
 .vscode/

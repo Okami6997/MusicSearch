@@ -1,6 +1,7 @@
 """Download orchestrator - manages downloads from multiple sources."""
 
 import errno
+import glob
 import os
 import re
 import shutil
@@ -53,8 +54,8 @@ class DownloadStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
-class _CancelledError(Exception):
-    """Raised internally when a task is cancelled."""
+class _CancelledError(BaseException):
+    """Raised internally when a task is cancelled. Not an Exception: a source must not catch it."""
 
 
 class _InLibrary(Exception):
@@ -65,9 +66,17 @@ class _InLibrary(Exception):
         self.path = path
 
 
+# The name of a work folder shows if this process made it.
+_WORK_PREFIX = f".download-{uuid.uuid4().hex[:6]}-"
 _FINISHED = (DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED)
 # Seconds before each automatic retry of a failed download.
 RETRY_DELAYS = (30, 120)
+# What a restart needs to run a task again. No progress: it changes all the time.
+_SAVED_FIELDS = (
+    "id", "url", "isrc", "title", "artist", "album", "album_artist", "year", "cover_url",
+    "duration_ms", "requested_source", "track_number", "total_tracks", "disc_number",
+    "total_discs", "batch_id", "batch_seq", "attempts", "error", "options", "preferred_source",
+)
 # The allowed values of the options of one download.
 OPTION_VALUES = {
     "source": ("", "tidal", "spotify", "qobuz", "amazon", "youtube", "deezer", "soundcloud"),
@@ -224,6 +233,54 @@ class DownloadManager:
     def get_queue(self) -> list[dict]:
         with self._lock:
             return [t.to_dict() for t in self.tasks.values()]
+
+    def saved_tasks(self) -> list[dict]:
+        """The tasks that a restart must keep."""
+        saved = []
+        with self._lock:
+            for task in self.tasks.values():
+                # With a path the file is in the library: the task only waits for its batch.
+                if task.output_path or task.id in self._cancelled_ids:
+                    continue
+                record = {name: getattr(task, name) for name in _SAVED_FIELDS}
+                record["error"] = ""
+                if task.retry_at:
+                    # Without its batch, as in _requeue.
+                    status, record["batch_id"] = "queued", ""
+                elif task.status in (DownloadStatus.COMPLETED, DownloadStatus.CANCELLED):
+                    continue
+                elif task.status == DownloadStatus.FAILED:
+                    status, record["error"] = "failed", task.error
+                else:
+                    status = "queued" if task.status == DownloadStatus.QUEUED else "active"
+                saved.append({**record, "status": status})
+        return saved
+
+    def restore_tasks(self, saved: list):
+        """Put the tasks of saved_tasks() back and start them."""
+        with self._lock:
+            for record in saved:
+                try:
+                    task = DownloadTask(**{k: record[k] for k in _SAVED_FIELDS if k in record})
+                    status = record["status"]
+                    if not (task.id and isinstance(task.id, str) and isinstance(task.options, dict)
+                            and status in ("queued", "active", "failed")):
+                        raise ValueError("not a task")
+                    if status == "failed":
+                        task.status = DownloadStatus.FAILED
+                    elif status == "active":
+                        # A download that stops the app each time must not run for ever.
+                        task.attempts += 1
+                        if task.attempts > len(RETRY_DELAYS):
+                            task.status = DownloadStatus.FAILED
+                            task.error = "The app stopped during this download"
+                except Exception as e:
+                    print(f"[Queue] Skipped a saved download: {e}")
+                    continue
+                self.tasks[task.id] = task
+            waiting = sum(t.status == DownloadStatus.QUEUED for t in self.tasks.values())
+        for _ in range(waiting):
+            self._ensure_running()
 
     def get_provider_health(self) -> list[dict]:
         now = time.time()
@@ -743,7 +800,7 @@ class DownloadManager:
         finally:
             # Never the folder of a file that comes from another place.
             if os.path.basename(work_dir).startswith(".download-"):
-                shutil.rmtree(work_dir, ignore_errors=True)
+                self._remove_work_dir(work_dir)
 
     @staticmethod
     def _has_real_title(task: 'DownloadTask') -> bool:
@@ -791,7 +848,6 @@ class DownloadManager:
         existing = self._in_library(task, ".mp3" if task.options.get("format") == "mp3" else ".flac")
         if existing:
             raise _InLibrary(existing)
-        os.makedirs(album_dir, exist_ok=True)
 
         sources = self._ordered_sources(links, isrc, task)
         errors = []
@@ -803,7 +859,7 @@ class DownloadManager:
         for name, fn in sources:
             print(f"[Download] '{task.title}' — trying {name}…")
             # A source writes only here, so it cannot replace or remove a file of the library.
-            work_dir = tempfile.mkdtemp(prefix=".download-", dir=album_dir)
+            work_dir = self._make_work_dir(album_dir)
             keep = False
             try:
                 path = fn(work_dir, filename, progress_cb)
@@ -836,9 +892,39 @@ class DownloadManager:
                 errors.append(f"{name}: {self._short_reason(e)}")
             finally:
                 if not keep:
-                    shutil.rmtree(work_dir, ignore_errors=True)
+                    self._remove_work_dir(work_dir)
 
         raise ValueError("; ".join(errors) or "No source has this track")
+
+    def _make_work_dir(self, album_dir: str) -> str:
+        # The lock stops another task of the album from removing the empty folder in between.
+        with self._library_lock:
+            os.makedirs(album_dir, exist_ok=True)
+            return tempfile.mkdtemp(prefix=_WORK_PREFIX, dir=album_dir)
+
+    def _remove_work_dir(self, work_dir: str):
+        """Remove a work folder, and the folders of its album and artist if they are empty."""
+        shutil.rmtree(work_dir, ignore_errors=True)
+        folder = os.path.dirname(work_dir)
+        with self._library_lock:
+            for _ in range(2):
+                # The download folder itself stays, also an old one after a change of the settings.
+                if not folder.startswith(os.path.join(os.path.abspath(self.output_dir), "")):
+                    return
+                try:
+                    os.rmdir(folder)
+                except OSError:
+                    return
+                folder = os.path.dirname(folder)
+
+    def remove_old_work_dirs(self):
+        """Remove the work folders of an app that was killed. Uses no lock, so any thread can run it."""
+        # Older versions had no mark in the name. A digit or "_" tells them from names such as ".download-complete".
+        name = re.compile(r"\.download-([0-9a-f]{6}-|(?=[a-z]*[0-9_]))[a-z0-9_]{8}")
+        for level in ("", "*", os.path.join("*", "*")):  # an empty artist or album name gives no folder
+            for path in glob.glob(os.path.join(glob.escape(self.output_dir), level, ".download-*"), include_hidden=True):
+                if _WORK_PREFIX not in path and name.fullmatch(os.path.basename(path)):
+                    shutil.rmtree(path, ignore_errors=True)
 
     @staticmethod
     def _short_reason(exc: Exception) -> str:
@@ -924,7 +1010,7 @@ class DownloadManager:
                 if e.errno != errno.EXDEV:
                     raise
                 # A pooled file system: copy next to the target, so no half file shows.
-                staging = tempfile.mkdtemp(prefix=".download-", dir=album_dir)
+                staging = tempfile.mkdtemp(prefix=_WORK_PREFIX, dir=album_dir)
                 try:
                     copy = shutil.copyfile(filepath, os.path.join(staging, "copy" + ext))
                     os.replace(copy, target)

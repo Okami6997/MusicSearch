@@ -42,11 +42,11 @@ The `docker-compose.yml` file in the repository uses the container name `songsfe
 | Path in the container | Content |
 |-----------------------|---------|
 | `/music` | Downloaded files (`SONGSFETCH_OUTPUT_DIR`) |
-| `/data` | History (`history.db`), settings and source list (`SONGSFETCH_DATA_DIR`) |
+| `/data` | History (`history.db`), settings, source list, download queue and schedules (`SONGSFETCH_DATA_DIR`) |
 
 The container runs as the user `songsfetch`, not as root. If you set another user with `user:` in the compose file, use folders for `/music` and `/data` that this user can write to.
 
-Without `SONGSFETCH_DATA_DIR`, the settings and the source list stay next to `app.py`. The history goes to the first of these folders that is writable: `SONGSFETCH_OUTPUT_DIR`, `~/.songsfetch`, `/tmp/songsfetch`.
+Without `SONGSFETCH_DATA_DIR`, the settings, the source list, the download queue and the schedules stay next to `app.py`. The history goes to the first of these folders that is writable: `SONGSFETCH_OUTPUT_DIR`, `~/.songsfetch`, `/tmp/songsfetch`.
 
 ## Upgrade a container without a data volume
 

@@ -73,6 +73,8 @@ curl -X POST http://localhost:3000/api/download \
 | POST | `/api/queue/clear` | Removes finished tasks from the list. |
 | GET | `/api/providers/health` | Shows the state, the pause and the last error of each source. |
 
+A restart keeps the waiting and failed tasks. A download that the restart stops starts again. Each such stop counts as one automatic retry.
+
 ## Files
 
 | Method | Route | Parameters or body | Description |
@@ -96,7 +98,7 @@ curl -X POST http://localhost:3000/api/download \
 | POST | `/api/resample` | `files`, `sample_rate`, `bit_depth`, optional `delete_original` | Converts files. |
 | POST | `/api/resample/info` | `paths` | Gives the sample rate and bit depth of files. |
 | GET | `/api/resample/schedule` | | Lists the scheduled conversions. |
-| POST | `/api/resample/schedule` | `files`, `run_at` (ISO date and time), `sample_rate`, `bit_depth`, optional `name` | Schedules a conversion. The schedule is lost at a restart. |
+| POST | `/api/resample/schedule` | `files`, `run_at` (ISO date and time), `sample_rate`, `bit_depth`, optional `name` | Schedules a conversion. A restart keeps the schedule. A conversion that the restart stops becomes `failed` and does not run again. |
 | DELETE | `/api/resample/schedule/<job_id>` | | Removes a scheduled conversion that is not running. |
 
 ## History

@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -594,6 +595,84 @@ class WorkerTests(QueueTestCase):
         self.add("a")
         self.wait_until(lambda: late)
         self.assert_status(late[0], DownloadStatus.COMPLETED)
+
+
+class SavedQueueTests(TestCase):
+    def setUp(self):
+        self.manager = self.offline_manager()
+
+    def put(self, name, **fields):
+        self.manager.tasks[name] = DownloadTask(id=name, title=name, **fields)
+
+    def restart(self, saved=None):
+        """A new manager that gets the saved tasks through real JSON."""
+        saved = json.loads(json.dumps(self.manager.saved_tasks() if saved is None else saved))
+        manager = self.offline_manager()
+        self.workers = []
+        manager._ensure_running = lambda: self.workers.append(1)
+        manager.restore_tasks(saved)
+        return manager
+
+    def test_which_tasks_a_restart_keeps(self):
+        S = DownloadStatus
+        cases = {  # name: fields of the task, saved status and batch or None
+            "queued": (dict(), ("queued", "b")),
+            "resolving": (dict(status=S.RESOLVING), ("active", "b")),
+            "downloading": (dict(status=S.DOWNLOADING), ("active", "b")),
+            "converting": (dict(status=S.CONVERTING), ("active", "b")),
+            "resampling": (dict(status=S.RESAMPLING), ("active", "b")),
+            "embedding": (dict(status=S.EMBEDDING), ("active", "b")),
+            "failed": (dict(status=S.FAILED, error="boom"), ("failed", "b")),
+            "planned retry": (dict(status=S.FAILED, error="boom", retry_at=time.time() + 60), ("queued", "")),
+            "completed": (dict(status=S.COMPLETED), None),
+            "cancelled": (dict(status=S.CANCELLED), None),
+            "stopped, still running": (dict(status=S.DOWNLOADING), None),
+            "in the library, waits for its batch": (dict(status=S.EMBEDDING, output_path="/a.flac"), None),
+        }
+        for name, (fields, _) in cases.items():
+            self.put(name, batch_id="b", progress=50.0, **fields)
+        self.manager._cancelled_ids.add("stopped, still running")
+        saved = {record["id"]: record for record in self.manager.saved_tasks()}
+        for name, (_, expected) in cases.items():
+            with self.subTest(name):
+                record = saved.get(name)
+                self.assertEqual(record and (record["status"], record["batch_id"]), expected)
+        self.assertEqual((saved["failed"]["error"], saved["planned retry"]["error"]), ("boom", ""))
+        self.assertNotIn("progress", saved["downloading"])
+
+    def test_tasks_come_back_as_they_were(self):
+        ids = [self.manager.add_track(
+            title=f"t{i}", artist="a", album="b", album_artist="c", year="2001", cover_url="u",
+            duration_ms=5, track_number=2, total_tracks=3, disc_number=1, total_discs=2,
+            batch_id="b", batch_seq=i, requested_source="qobuz", options={"format": "mp3"},
+        ) for i in range(3)]
+        self.manager.tasks[ids[1]].status = DownloadStatus.FAILED
+        self.manager.tasks[ids[1]].error = "boom"
+        again = self.restart()
+        self.assertEqual(list(again.tasks), ids)
+        self.assertEqual(again.tasks, self.manager.tasks)
+        # One start for each waiting task. A failed one waits for the Retry button.
+        self.assertEqual(len(self.workers), 2)
+        self.assertEqual(again.tasks[ids[1]].retry_at, 0)
+        self.assertTrue(again.retry_task(ids[1]))
+
+    def test_a_download_that_stops_the_app_ends_after_the_retries(self):
+        self.put("a", status=DownloadStatus.DOWNLOADING)
+        for attempts in (1, 2):
+            self.manager = self.restart()
+            task = self.manager.tasks["a"]
+            self.assertEqual((task.status, task.attempts), (DownloadStatus.QUEUED, attempts))
+            task.status = DownloadStatus.DOWNLOADING
+        task = self.restart().tasks["a"]
+        self.assertEqual((task.status, task.error, task.retry_at),
+                         (DownloadStatus.FAILED, "The app stopped during this download", 0))
+
+    def test_a_broken_record_does_not_drop_the_others(self):
+        good = {"id": "ok", "status": "queued", "a field of another version": 1}
+        broken = [None, "x", {}, {"id": "a"}, {"id": "", "status": "queued"}, {"id": "b", "status": "new"},
+                  {"id": "c", "status": "queued", "options": None},
+                  {"id": "d", "status": "active", "attempts": "x"}]
+        self.assertEqual(list(self.restart([*broken, good]).tasks), ["ok"])
 
 
 class TidalParallelTests(TestCase):
