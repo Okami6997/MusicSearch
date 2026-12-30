@@ -5,6 +5,8 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
+import requests
+
 import app as app_module
 from backend.qobuz import QobuzDownloader
 from helpers import TestCase, fake_response, write_file
@@ -334,6 +336,36 @@ class AlbumTests(ApiTestCase):
 class SearchRouteTests(ApiTestCase):
     def test_preview_route_is_gone(self):
         self.assertEqual(self.send("GET", "/api/preview?url=x").status_code, 404)
+
+    def test_song_preview_redirects_only_to_known_hosts(self):
+        apple = self.start_object(app_module.songlink_client.apple, "search_track")
+        self.start_object(app_module.songlink_client, "_search_spotify", return_value=[])
+        self.start("builtins.print")
+        for i, (address, code) in enumerate((
+            ("https://audio-ssl.itunes.apple.com/a.m4a", 302),
+            ("https://p.scdn.co/mp3-preview/a", 302),
+            ("http://p.scdn.co/a", 404),
+            ("https://p.scdn.co.evil.test/a", 404),
+            ("https://evil.test/audio-ssl.itunes.apple.com", 404),
+            ("https://user@p.scdn.co/a", 404),
+            ("https://p.scdn.co@evil.test/a", 404),
+            ("https://p.scdn.co/a b", 404),
+            ("https://p.scdn.co/a\r\nX: y", 404),
+        )):
+            with self.subTest(address):
+                apple.return_value = [{"trackName": f"T{i}", "artistName": "A", "trackTimeMillis": 1000,
+                                       "trackViewUrl": "u", "previewUrl": address}]
+                response = self.send("GET", "/api/song-preview", query_string={
+                    "title": f"T{i}", "artist": "A", "duration_ms": 1000, "url": "https://evil.test/x"})
+                self.assertEqual(response.status_code, code)
+                self.assertEqual(response.headers.get("Location"), address if code == 302 else None)
+        for site, code in (("cross-site", 403), ("same-origin", 404)):
+            response = self.send("GET", "/api/song-preview?title=S&artist=A", headers={"Sec-Fetch-Site": site})
+            self.assertEqual(response.status_code, code)
+        apple.side_effect = requests.ConnectionError("offline")
+        response = self.send("GET", "/api/song-preview?title=F&artist=A&duration_ms=1")
+        self.assertEqual((response.status_code, list(response.get_json())), (503, ["error"]))
+        self.assertEqual(self.send("GET", "/api/song-preview?title=" + "x" * 301).status_code, 400)
 
     def search(self, query):
         # The broken executor stops the text search before it reaches any provider.

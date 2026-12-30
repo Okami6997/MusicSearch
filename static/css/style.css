@@ -92,6 +92,7 @@ input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; accent-color
     box-shadow: 0 0 0 1px #0d0806, 0 0 0 2px rgba(232,186,105,.35), 0 3px 8px rgba(0,0,0,.6);
 }
 .btn-preview:hover:not(:disabled), #player-play:hover { filter: brightness(1.1); }
+.btn-preview[aria-disabled="true"]:not(:disabled) { filter: grayscale(1); opacity: 0.45; cursor: not-allowed; }
 .btn-preview.playing, .btn-preview.loading { box-shadow: 0 0 0 2px #0d0806, 0 0 0 4px var(--accent-text); }
 .btn-stop-task {
     display: inline-flex; align-items: center; justify-content: center;

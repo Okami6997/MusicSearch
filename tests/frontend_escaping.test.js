@@ -5,7 +5,7 @@ const assert = require("node:assert");
 const vm = require("node:vm");
 const helpers = require("./helpers");
 
-const HELPERS = ["serviceBadge", "fmtDuration", "fmtSize", "previewBtn",
+const HELPERS = ["serviceBadge", "fmtDuration", "fmtSize", "previewBtn", "_previewUrl", "_noPreview",
     "coverImg", "_plural", "_optionsBtn", "_trackButtons", "playBtn", "PLAY_PATH"];
 const FILES = ["renderFileRow", "renderFileMetaSummary", "fileFormat", "emptyState"];
 const QUEUE = ["renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText"];
@@ -154,7 +154,7 @@ test("file, queue and schedule handlers receive values unchanged", () => {
 test("unquoted numeric handler arguments are always numbers", () => {
     const app = load(["_renderTrackRow", "renderExpandItems", ...COLLECTION]);
     const evil = "0);pwn();//";
-    const bad = { ...track("t"), preview_url: "", duration_ms: evil, track_number: {}, total_tracks: "12", disc_number: null };
+    const bad = { ...track("t"), preview_url: "", isrc: "", duration_ms: evil, track_number: {}, total_tracks: "12", disc_number: null };
     const expected = [0, 0, 12, 0];
     const check = (html, index) => assert.deepStrictEqual(clicks(html)[index].args.slice(6, 10), expected);
     check(app.context._renderTrackRow(bad, "qobuz"), 0);

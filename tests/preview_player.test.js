@@ -223,3 +223,45 @@ test("an old play() that resolves after a switch does not mark its button", asyn
     assert.strictEqual(a.state, IDLE);
     assert.strictEqual(b.state, LOADING);
 });
+
+test("the button uses the row's preview, else our route, and is grey without data", () => {
+    const app = loadApp(["previewBtn", "_previewUrl"], { _noPreview: new Set() });
+    const address = (t) => (app.context.previewBtn(t).match(/sfTogglePreview\('([^']*)'/) || [])[1];
+    const t = { title: "A & B #1?", artist: "C", duration_ms: 1000 };
+    assert.strictEqual(address({ ...t, preview_url: "https://x.test/a" }), "https://x.test/a");
+    const query = new URLSearchParams(app.context._previewUrl({ ...t, url: "https://youtu.be/x" }).split("?")[1]);
+    assert.deepStrictEqual(Object.fromEntries(query), { title: t.title, artist: "C", duration_ms: "1000" });
+    assert.match(address(t), /^\/api\/song-preview\?/);
+    const grey = (row) => {
+        const html = app.context.previewBtn(row);
+        return html.includes('aria-disabled="true"') && html.includes("No preview for") && !html.includes("onclick");
+    };
+    for (const bad of [{ title: "A", artist: "C" }, { ...t, artist: "" }, { ...t, title: "" },
+        { ...t, duration_ms: 0, isrc: "USQX91300108" }]) assert.ok(grey(bad));
+    assert.match(address({ url: "https://open.spotify.com/track/69kOkLUCkxIZYexIgSG8rq" }), /url=https/);
+    app.context._noPreview.add(app.context._previewUrl(t));
+    assert.ok(grey(t), "a row that is drawn again stays grey");
+});
+
+test("only a 404 makes the button grey", async () => {
+    for (const status of [404, 400, 503, 0]) {
+        const player = fakePlayer();
+        const app = loadApp([], {
+            document: { getElementById: () => player },
+            fetch: async () => { if (!status) throw new Error("offline"); return { status }; },
+        });
+        app.run(section("// ── Preview Player", "function _watchSentinel"));
+        const attributes = { "aria-label": "Preview Song" };
+        const btn = Object.assign(button(), {
+            getAttribute: (name) => attributes[name],
+            setAttribute: (name, value) => { attributes[name] = value; },
+        });
+        app.window.sfTogglePreview("/api/song-preview?title=Song", btn);
+        await player.reject("NotSupportedError");
+        await tick();
+        assert.strictEqual(attributes["aria-disabled"], [404, 400].includes(status) ? "true" : undefined, `status ${status}`);
+        assert.strictEqual(app.toasts.length, 1);
+        app.window.sfTogglePreview("/api/song-preview?title=Song", btn);
+        assert.strictEqual(player.plays, [404, 400].includes(status) ? 1 : 2);
+    }
+});

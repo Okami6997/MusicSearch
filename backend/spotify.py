@@ -112,7 +112,7 @@ class SpotifyDownloader:
     def fetch_track_metadata(self, spotify_url: str) -> dict:
         """Fetch track metadata from Spotify's embed page (no auth required).
 
-        Returns dict with title, artist, album, year, cover_url, duration_ms.
+        Returns dict with title, artist, year, cover_url, duration_ms, preview_url.
         """
         track_id = self.extract_track_id(spotify_url)
         resp = self.session.get(
@@ -155,6 +155,7 @@ class SpotifyDownloader:
             "year": year,
             "cover_url": cover_url,
             "duration_ms": entity.get("duration", 0),
+            "preview_url": (entity.get("audioPreview") or {}).get("url", ""),
         }
 
     # ── Download ─────────────────────────────────────────────────

@@ -8,7 +8,7 @@ const { load } = require("./helpers");
 function show(url, data) {
     const calls = [];
     const { context, window, $ } = load(
-        ["renderResolveResults", "_linkHead", "coverImg", "_optionsBtn", "fmtDuration", "window.sfDownloadResolvedTrack"],
+        ["renderResolveResults", "_linkHead", "coverImg", "_optionsBtn", "fmtDuration", "previewBtn", "_previewUrl", "_noPreview", "window.sfDownloadResolvedTrack"],
         { window: { sfDownload: (...args) => calls.push(args) }, _resolvedTrackDownloadContext: null });
     const card = $("#resolve-results");
     context.renderResolveResults(url, data);
