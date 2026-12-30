@@ -13,3 +13,4 @@ build/
 .claude/*
 !.claude/skills/
 .songsfetch-settings.json
+.songsfetch-queue.json*

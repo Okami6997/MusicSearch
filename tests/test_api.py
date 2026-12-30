@@ -2,6 +2,12 @@ import concurrent.futures
 import importlib.util
 import json
 import os
+import runpy
+import signal
+import subprocess
+import sys
+import threading
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -204,7 +210,9 @@ class SettingsFileTests(ApiTestCase):
             os.environ.pop("SONGSFETCH_DATA_DIR", None)
             if data_dir:
                 os.environ["SONGSFETCH_DATA_DIR"] = data_dir
-            spec.loader.exec_module(module)
+            # No thread: without a data dir this copy of the app reads the queue of the repository.
+            with patch.object(threading.Thread, "start"):
+                spec.loader.exec_module(module)
         return module.SETTINGS_FILE
 
     def test_path(self):
@@ -218,6 +226,186 @@ class SettingsFileTests(ApiTestCase):
             with self.assertLogs(app_module.app.logger, "WARNING") as logs:
                 app_module._save_settings()
         self.assertIn("Could not save settings", logs.output[0])
+
+
+# The app in a child process. The first run is killed, the second one finishes the queue.
+RESTART_SCRIPT = '''
+try:  # before requests loads, as app.py does it
+    import eventlet
+    eventlet.monkey_patch()
+except Exception:
+    pass
+import os, signal, socket, sys, tempfile, time, requests
+def blocked(*a, **k): raise OSError("network blocked")
+def send(self, request, **k): raise requests.ConnectionError("network blocked")
+socket.create_connection = socket.getaddrinfo = blocked
+requests.Session.send = send
+sys.path.insert(0, sys.argv[1])
+import backend.downloader as downloader
+first = sys.argv[2] == "first"
+def download(self, task, *a):
+    if sys.argv[2] == "crash":
+        time.sleep(0.6)  # less than the save interval
+        os.kill(os.getpid(), signal.SIGKILL)
+    if first:
+        time.sleep(60)
+    path = os.path.join(tempfile.mkdtemp(prefix=".download-", dir=self.output_dir), task.title + ".mp3")  # no conversion, so no FFmpeg
+    open(path, "w").close()
+    return path
+downloader.add_download = lambda *a: None
+downloader.DownloadManager._download = download
+downloader.DownloadManager._embed = lambda *a: None
+downloader.DownloadManager._refresh_old_sources = lambda self: None
+import app
+if sys.argv[2] != "crash":
+    app.QUEUE_SAVE_INTERVAL = 0.02
+def wait(condition):
+    deadline = time.time() + 10
+    while not condition():
+        assert time.time() < deadline, "too slow"
+        time.sleep(0.02)
+tasks = app.download_manager.tasks
+if first:
+    app.download_manager._max_workers = 1
+    for title in ("running", "waiting"):
+        app.download_manager.add_track(title=title)
+    wait(lambda: os.path.exists(app.QUEUE_FILE) and '"waiting"' in open(app.QUEUE_FILE).read()
+         and '"active"' in open(app.QUEUE_FILE).read())
+    os.kill(os.getpid(), signal.SIGKILL)
+wait(lambda: all(t.status in ("completed", "failed") for t in tasks.values()))
+print("done", [(t.title, t.status.value, t.attempts) for t in tasks.values()])
+'''
+
+
+class QueueFileTests(ApiTestCase):
+    def setUp(self):
+        super().setUp()
+        self.manager.saved_tasks.return_value = []
+        self.jobs = self.start_object(app_module, "scheduler_jobs", {})
+        self.forget()
+
+    def forget(self):
+        """The state of a new process."""
+        self.start_object(app_module, "_queue_written", app_module._queue_written)
+        app_module._queue_written = json.dumps({"downloads": [], "schedules": []})
+        app_module._queue_error = ""
+        self.jobs.clear()
+
+    def job(self, job_id, status, error=""):
+        return {"id": job_id, "name": "n", "files": ["a.flac"], "sample_rate": "44100", "bit_depth": "",
+                "run_at": 1000, "status": status, "error": error, "created_at": 1, "last_run": 0}
+
+    def saved(self):
+        with open(app_module.QUEUE_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def test_schedules_after_a_restart(self):
+        lost = "The app stopped during this conversion. The last converted files can be incomplete: delete them before you convert again."
+        cases = {  # before: status and error after the restart, or None if it is gone
+            "scheduled": ("scheduled", ""), "queued": ("failed", lost), "running": ("failed", lost),
+            "failed": ("failed", "boom"), "completed": None,
+        }
+        self.jobs.update({s: self.job(s, s, "boom" if s == "failed" else "") for s in cases})
+        self.manager.saved_tasks.return_value = [{"id": "d"}]
+        self.save_queue()
+        self.forget()
+        app_module._restore_queue()
+        for status, expected in cases.items():
+            with self.subTest(status):
+                job = self.jobs.get(status)
+                self.assertEqual(job and (job["status"], job["error"]), expected)
+        self.manager.restore_tasks.assert_called_once_with([{"id": "d"}])
+        # The new state differs from the file, so the next save writes it.
+        self.save_queue()
+        self.assertEqual({j["id"]: j["status"] for j in self.saved()["schedules"]}["running"], "failed")
+
+    def test_writes_only_changes_and_logs_an_error_one_time(self):
+        write = self.start_object(app_module, "_write_file", wraps=app_module._write_file)
+        self.save_queue()
+        self.assertFalse(os.path.exists(app_module.QUEUE_FILE))
+        self.jobs["a"] = self.job("a", "scheduled")
+        self.save_queue()
+        self.save_queue()
+        self.assertEqual(write.call_count, 1)
+
+        self.jobs["b"] = self.job("b", "scheduled")
+        with patch.object(app_module.os, "replace", side_effect=OSError("disk full")):
+            with self.assertLogs(app_module.app.logger, "WARNING") as logs:
+                self.save_queue()
+                self.save_queue()
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual([j["id"] for j in self.saved()["schedules"]], ["a"])  # the old file is whole
+        self.save_queue()
+        self.assertEqual([j["id"] for j in self.saved()["schedules"]], ["a", "b"])
+        del self.jobs["b"]
+        with patch.object(app_module.os, "replace", side_effect=OSError("disk full")):
+            with self.assertLogs(app_module.app.logger, "WARNING"):
+                self.save_queue()
+
+    def test_missing_and_broken_file(self):
+        with self.assertNoLogs(app_module.app.logger, "WARNING"):
+            app_module._restore_queue()
+        for text in ("{", "[]", '{"downloads": 1, "schedules": []}', "\xff"):
+            with self.subTest(text):
+                write_file(app_module.QUEUE_FILE, text.encode("latin-1"))
+                with self.assertLogs(app_module.app.logger, "WARNING") as logs:
+                    app_module._restore_queue()
+                self.assertEqual(len(logs.output), 1)
+                self.manager.restore_tasks.assert_not_called()
+
+    def test_a_queue_that_ends_before_the_first_save_leaves_the_file(self):
+        write_file(app_module.QUEUE_FILE, b'{"downloads": [{"id": "d"}], "schedules": []}')
+        app_module._restore_queue()
+        self.save_queue()
+        self.assertEqual(self.saved()["downloads"], [])
+
+    def test_a_broken_schedule_does_not_drop_the_others(self):
+        jobs = [None, {"id": "x"}, {**self.job("y", "scheduled"), "run_at": "soon"}, self.job("ok", "scheduled")]
+        write_file(app_module.QUEUE_FILE, json.dumps({"downloads": [], "schedules": jobs}).encode())
+        with self.assertLogs(app_module.app.logger, "WARNING"):
+            app_module._restore_queue()
+        self.assertEqual(list(self.jobs), ["ok"])
+
+    def test_the_save_loop_goes_on_after_an_error(self):
+        self.start_object(app_module, "QUEUE_SAVE_INTERVAL", 0.01)
+        self.manager.saved_tasks.side_effect = [RuntimeError("boom")] + [[{"id": "d"}]] * 1000
+        with self.assertLogs(app_module.app.logger, "WARNING"):
+            with patch.object(app_module, "_save_queue", self.save_queue):
+                deadline = time.time() + 5  # the loop can still be in its first, long sleep
+                while not os.path.exists(app_module.QUEUE_FILE) and time.time() < deadline:
+                    time.sleep(0.01)
+        self.assertEqual(self.saved()["downloads"], [{"id": "d"}])
+
+    def test_only_the_server_process_of_debug_mode_takes_the_queue(self):
+        folder = self.temp_dir()
+        write_file(os.path.join(folder, ".songsfetch-queue.json"),
+                   b'{"downloads": [{"id": "d", "status": "failed"}], "schedules": []}')
+        for debug, child, tasks in (("0", "", ["d"]), ("1", "", []), ("1", "true", ["d"])):
+            with self.subTest(debug=debug, child=child), \
+                    patch.dict(os.environ, {"FLASK_DEBUG": debug, "WERKZEUG_RUN_MAIN": child,
+                                            "SONGSFETCH_DATA_DIR": folder}), \
+                    patch.object(threading.Thread, "start"), patch("flask_socketio.SocketIO.run"):
+                started = runpy.run_path(app_module.__file__, run_name="__main__")
+                self.assertEqual(list(started["download_manager"].tasks), tasks)
+
+    def start_app(self, folder, *runs):
+        root = os.path.dirname(app_module.__file__)
+        env = {**os.environ, "SONGSFETCH_DATA_DIR": folder, "SONGSFETCH_OUTPUT_DIR": self.temp_dir()}
+        return [subprocess.run([sys.executable, "-B", "-c", RESTART_SCRIPT, root, run], env=env,
+                               capture_output=True, text=True, timeout=30) for run in runs]
+
+    def test_a_killed_app_runs_its_queue_at_the_next_start(self):
+        first, second = self.start_app(self.temp_dir(), "first", "second")
+        self.assertEqual(first.returncode, -signal.SIGKILL, first.stderr)
+        self.assertIn("done [('running', 'completed', 1), ('waiting', 'completed', 0)]", second.stdout, second.stderr)
+
+    def test_a_download_that_stops_the_app_at_once_does_not_stop_it_for_ever(self):
+        folder = self.temp_dir()
+        write_file(os.path.join(folder, ".songsfetch-queue.json"),
+                   b'{"downloads": [{"id": "d", "title": "bad", "status": "active"}], "schedules": []}')
+        runs = self.start_app(folder, "crash", "crash", "crash")
+        self.assertEqual([run.returncode for run in runs], [-signal.SIGKILL, -signal.SIGKILL, 0], runs[2].stderr)
+        self.assertIn("done [('bad', 'failed', 3)]", runs[2].stdout)
 
 
 def _deezer_get(url, **kwargs):

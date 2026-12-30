@@ -1,4 +1,5 @@
 import errno
+import json
 import os
 import shutil
 import subprocess
@@ -270,6 +271,26 @@ class TaskTests(OptionsTestCase):
         self.assertEqual(self.run_task(title="D\u00e9j\u00e0 Vu").error, "Already in your library")
         self.assertEqual(len(calls), 1)
         self.history.assert_not_called()
+
+    def test_a_restart_after_the_move_makes_no_copy(self):
+        calls = self.source()
+        move, saved = self.manager._move_into_library, []
+
+        def move_then_stop(*args):
+            path = move(*args)
+            saved.extend(self.manager.saved_tasks())  # what is on disk when the process stops here
+            return path
+
+        self.manager._move_into_library = move_then_stop
+        self.run_task()
+        self.manager._move_into_library = move
+        self.manager.tasks.clear()
+        self.manager.restore_tasks(json.loads(json.dumps(saved)))
+        [task] = self.manager.tasks.values()
+        self.manager._process(self.manager._claim_next_task())
+        self.assertEqual((task.status, task.error), (DownloadStatus.COMPLETED, "Already in your library"))
+        self.assertEqual(self.files(), ["a", "a/b", "a/b/Intro.flac"])
+        self.assertEqual(len(calls), 1)
 
     def test_a_skipped_track_of_a_batch_sends_its_status(self):
         self.source()

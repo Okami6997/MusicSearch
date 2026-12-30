@@ -68,6 +68,12 @@ class _InLibrary(Exception):
 _FINISHED = (DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED)
 # Seconds before each automatic retry of a failed download.
 RETRY_DELAYS = (30, 120)
+# What a restart needs to run a task again. No progress: it changes all the time.
+_SAVED_FIELDS = (
+    "id", "url", "isrc", "title", "artist", "album", "album_artist", "year", "cover_url",
+    "duration_ms", "requested_source", "track_number", "total_tracks", "disc_number",
+    "total_discs", "batch_id", "batch_seq", "attempts", "error", "options", "preferred_source",
+)
 # The allowed values of the options of one download.
 OPTION_VALUES = {
     "source": ("", "tidal", "spotify", "qobuz", "amazon", "youtube", "deezer", "soundcloud"),
@@ -224,6 +230,54 @@ class DownloadManager:
     def get_queue(self) -> list[dict]:
         with self._lock:
             return [t.to_dict() for t in self.tasks.values()]
+
+    def saved_tasks(self) -> list[dict]:
+        """The tasks that a restart must keep."""
+        saved = []
+        with self._lock:
+            for task in self.tasks.values():
+                # With a path the file is in the library: the task only waits for its batch.
+                if task.output_path or task.id in self._cancelled_ids:
+                    continue
+                record = {name: getattr(task, name) for name in _SAVED_FIELDS}
+                record["error"] = ""
+                if task.retry_at:
+                    # Without its batch, as in _requeue.
+                    status, record["batch_id"] = "queued", ""
+                elif task.status in (DownloadStatus.COMPLETED, DownloadStatus.CANCELLED):
+                    continue
+                elif task.status == DownloadStatus.FAILED:
+                    status, record["error"] = "failed", task.error
+                else:
+                    status = "queued" if task.status == DownloadStatus.QUEUED else "active"
+                saved.append({**record, "status": status})
+        return saved
+
+    def restore_tasks(self, saved: list):
+        """Put the tasks of saved_tasks() back and start them."""
+        with self._lock:
+            for record in saved:
+                try:
+                    task = DownloadTask(**{k: record[k] for k in _SAVED_FIELDS if k in record})
+                    status = record["status"]
+                    if not (task.id and isinstance(task.id, str) and isinstance(task.options, dict)
+                            and status in ("queued", "active", "failed")):
+                        raise ValueError("not a task")
+                    if status == "failed":
+                        task.status = DownloadStatus.FAILED
+                    elif status == "active":
+                        # A download that stops the app each time must not run for ever.
+                        task.attempts += 1
+                        if task.attempts > len(RETRY_DELAYS):
+                            task.status = DownloadStatus.FAILED
+                            task.error = "The app stopped during this download"
+                except Exception as e:
+                    print(f"[Queue] Skipped a saved download: {e}")
+                    continue
+                self.tasks[task.id] = task
+            waiting = sum(t.status == DownloadStatus.QUEUED for t in self.tasks.values())
+        for _ in range(waiting):
+            self._ensure_running()
 
     def get_provider_health(self) -> list[dict]:
         now = time.time()
