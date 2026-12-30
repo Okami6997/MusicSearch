@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.7.0](https://github.com/Okami6997/MusicSearch/compare/v1.6.0...v1.7.0) (2026-12-30)
+
+
+### Features
+
+* **library:** delete full albums ([#65](https://github.com/Okami6997/MusicSearch/issues/65)) ([dbebe80](https://github.com/Okami6997/MusicSearch/commit/dbebe80ba776daadb5d379347537a6706c974d0e)), refs [#60](https://github.com/Okami6997/MusicSearch/issues/60)
+
+
+### Bug fixes
+
+* **queue:** keep downloads and schedules after a restart ([49bf840](https://github.com/Okami6997/MusicSearch/commit/49bf84033e7d2227a848b0f2d9e611a82c9094b6)), refs [#57](https://github.com/Okami6997/MusicSearch/issues/57)
+* **queue:** leave no folders behind after a stopped download ([49bf840](https://github.com/Okami6997/MusicSearch/commit/49bf84033e7d2227a848b0f2d9e611a82c9094b6))
+* **search:** find Amazon Music tracks again ([#63](https://github.com/Okami6997/MusicSearch/issues/63)) ([f0d9bb5](https://github.com/Okami6997/MusicSearch/commit/f0d9bb5032aa96f112d9f349cdb1f30673395150)), refs [#55](https://github.com/Okami6997/MusicSearch/issues/55)
+* **spotify:** open playlists with more than 100 songs ([#67](https://github.com/Okami6997/MusicSearch/issues/67)) ([ac0749b](https://github.com/Okami6997/MusicSearch/commit/ac0749bff38e67a31cde6c1bb4ff9145287ff240)), refs [#66](https://github.com/Okami6997/MusicSearch/issues/66)
+* **ui:** keep the size of the preview button while it loads ([49bf840](https://github.com/Okami6997/MusicSearch/commit/49bf84033e7d2227a848b0f2d9e611a82c9094b6)), refs [#32](https://github.com/Okami6997/MusicSearch/issues/32)
+
 ## [1.6.0](https://github.com/Okami6997/MusicSearch/compare/v1.5.0...v1.6.0) (2026-12-30)
 
 
