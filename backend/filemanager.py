@@ -1,10 +1,11 @@
 """File manager - directory listing, audio metadata reading, and batch rename."""
 
+import base64
 import os
 import re
 import subprocess
 
-from mutagen.flac import FLAC
+from mutagen.flac import FLAC, Picture
 from mutagen.id3 import ID3
 from mutagen.mp4 import MP4
 from mutagen.oggopus import OggOpus
@@ -12,6 +13,21 @@ from mutagen.oggopus import OggOpus
 from .metadata import Metadata, embed_metadata
 
 AUDIO_EXTS = {".flac", ".mp3", ".m4a", ".opus"}
+AUDIO_TYPES = {".flac": "audio/flac", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".opus": "audio/ogg"}
+
+
+def playable_path(path: str, root: str) -> str | None:
+    """The real path of an audio file inside root, or None."""
+    if not path:
+        return None
+    try:
+        real = os.path.realpath(path)
+        inside = real.startswith(os.path.join(os.path.realpath(root), ""))
+        if inside and os.path.splitext(real)[1].lower() in AUDIO_EXTS and os.path.isfile(real):
+            return real
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def is_hidden_dir(name: str) -> bool:
@@ -153,6 +169,32 @@ def read_audio_metadata(filepath: str) -> dict:
         return _read_m4a(filepath)
     else:
         raise ValueError(f"Unsupported format: {ext}")
+
+
+def read_cover(filepath: str) -> tuple[bytes, str] | None:
+    """The embedded cover and its image type: JPEG, PNG or WebP."""
+    ext = os.path.splitext(filepath)[1].lower()
+    if ext == ".flac":
+        pictures = FLAC(filepath).pictures
+    elif ext == ".opus":
+        blocks = (OggOpus(filepath).tags or {}).get("metadata_block_picture", [])
+        pictures = [Picture(base64.b64decode(block)) for block in blocks]
+    elif ext == ".mp3":
+        pictures = ID3(filepath).getall("APIC")
+    elif ext == ".m4a":
+        pictures = (MP4(filepath).tags or {}).get("covr", [])
+    else:
+        return None
+    # Type 3 is the front cover. An MP4 cover is the bytes themselves and has no type.
+    for picture in sorted(pictures, key=lambda p: getattr(p, "type", 3) != 3):
+        data = bytes(getattr(picture, "data", picture))
+        if data.startswith(b"\xff\xd8\xff"):
+            return data, "image/jpeg"
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return data, "image/png"
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return data, "image/webp"
+    return None
 
 
 def _read_vorbis(f: FLAC | OggOpus) -> dict:

@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const helpers = require("./helpers");
 
 const HELPERS = ["serviceBadge", "fmtDuration", "fmtSize", "previewBtn",
-    "coverImg", "_plural", "_optionsBtn", "_trackButtons"];
+    "coverImg", "_plural", "_optionsBtn", "_trackButtons", "playBtn", "PLAY_PATH"];
 const FILES = ["renderFileRow", "renderFileMetaSummary", "fileFormat", "emptyState"];
 const QUEUE = ["renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText"];
 const FOLDERS = { files: { input: "#files-path", list: "#files-list" }, analysis: { input: "#analysis-path", list: "#analysis-files" }, resample: { input: "#resample-dir", list: "#resample-files" } };
@@ -141,6 +141,10 @@ test("file, queue and schedule handlers receive values unchanged", () => {
         app.context.renderQueue();
         assert.deepStrictEqual(clicks(app.$("#queue-list").innerHTML)[0].args, [s]);
 
+        app.context.queueData = [{ id: s, status: "completed", title: s, output_path: s }];
+        app.context.renderQueue();
+        assert.deepStrictEqual(clicks(app.$("#queue-list").innerHTML)[0], { fn: "sfPlayTask", args: [s] });
+
         app.context.scheduledResampleJobs = [{ id: s, name: s }];
         app.context.renderResampleSchedules();
         assert.deepStrictEqual(clicks(app.$("#resample-schedules").innerHTML)[0].args, [s]);
@@ -178,7 +182,8 @@ test("synchronous renderers escape every field", () => {
     clean(c._renderArtistRow(all("id source name image_url albums_count service"), "qobuz"), "artist row");
     const al = all("id source title artist cover_url tracks_count release_date service");
     clean(c._renderAlbumRow(al, "qobuz"), "album row");
-    c.renderRecent([t]);
+    c.renderRecent([{ ...t, path: EVIL }]);
+    assert.ok(app.$("#recent-list").innerHTML.includes("sfPlayRecent(0)"));
     clean(app.$("#recent-list").innerHTML, "recent downloads");
     clean(c.renderExpandItems("album", [t], "qobuz"), "album detail");
     clean(c.renderExpandItems("artist", [al], "qobuz"), "artist detail");

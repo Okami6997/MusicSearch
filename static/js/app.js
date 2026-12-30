@@ -1072,8 +1072,12 @@
         const details = page === "files"
             ? `<button type="button" class="icon-btn" title="Details" aria-label="Details of ${esc(file.name)}" onclick="window.sfShowFileMeta('${escJs(file.path)}')"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></button>`
             : "";
+        const play = page === "files"
+            ? playBtn(title || file.name, `window.sfPlayFile('${escJs(file.path)}')`)
+            : "";
         return `
             <div class="file-row">
+                ${play}
                 <label class="checkbox-label file-pick" title="${esc(file.path)}">
                     <input type="checkbox" class="file-check" value="${esc(file.path)}"${checked ? " checked" : ""}>
                     <span class="file-name-wrap">
@@ -1082,7 +1086,7 @@
                         ${title ? `<span class="file-base">${esc(file.name)}</span>` : ""}
                     </span>
                 </label>
-                <span class="file-size">${fileFormat(esc(file.name))} · ${fmtSize(file.size)}</span>
+                <span class="file-size">${fileFormat(esc(file.name))}<span class="file-dot"> · </span><span class="file-bytes">${fmtSize(file.size)}</span></span>
                 ${details}
             </div>
         `;
@@ -1502,23 +1506,29 @@
             // The tracks of one album can have different guest artists. Then the cover is the same.
             const group = groups.find((g) => (album ? g.album === album : !g.album && g.title === title)
                 && (g.artists.includes(artist) || (cover && g.cover === cover)));
-            if (group) group.artists.push(artist);
-            else groups.push({ album, title, cover, artists: [artist] });
+            if (group) {
+                group.artists.push(artist);
+                group.items.push(item);
+            } else groups.push({ album, title, cover, artists: [artist], items: [item] });
         }
         $("#empty-hint").classList.toggle("hidden", groups.length > 0);
         $("#recent").classList.toggle("hidden", !groups.length);
-        $("#recent-list").innerHTML = groups.slice(0, 12).map(({ album, title, cover, artists }) => {
+        _recent = groups;
+        $("#recent-list").innerHTML = groups.slice(0, 12).map(({ album, title, cover, artists, items }, index) => {
             const name = album || title;
             const known = artists.filter(Boolean);
             const main = known.reduce((a, b) => (b.length < a.length ? b : a), known[0] || "");
             const various = !known.every((a) => a.includes(main));
             const artist = various ? "Various artists" : main;
             const label = `Show ${name}${artist ? ` by ${artist}` : ""} in the Library`;
-            return `<button type="button" class="recent-item" aria-label="${esc(label)}" onclick="window.sfShowInLibrary('${escJs(various ? "" : main)}','${escJs(album)}','${escJs(title)}')">
-                ${coverImg(cover)}
-                <span class="recent-name">${esc(name)}</span>
-                <span class="recent-artist">${esc(artist)}</span>
-            </button>`;
+            return `<div class="recent-item">
+                <button type="button" class="recent-open" aria-label="${esc(label)}" onclick="window.sfShowInLibrary('${escJs(various ? "" : main)}','${escJs(album)}','${escJs(title)}')">
+                    ${coverImg(cover)}
+                    <span class="recent-name">${esc(name)}</span>
+                    <span class="recent-artist">${esc(artist)}</span>
+                </button>
+                ${items.some((item) => item.path) ? playBtn(name, `window.sfPlayRecent(${index})`) : ""}
+            </div>`;
         }).join("");
     }
 
@@ -1661,6 +1671,7 @@
                     ${t.status === "completed" && t.output_path ? `<div class="queue-path" title="${esc(t.output_path)}">${esc(String(t.output_path).split("/").pop())}</div>` : ""}
                 </div>
                 <div class="queue-buttons">
+                    ${t.status === "completed" && t.output_path ? playBtn(t.title || t.url || t.isrc, `window.sfPlayTask('${escJs(t.id)}')`) : ""}
                     ${["failed", "cancelled"].includes(t.status) ? button("_sfRetryTask", "Try again", " btn-retry-task", '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>') : ""}
                     ${queueGroup(t) < 2 || t.retry_at ? button("_sfCancelTask", "Stop download", "", '<rect x="6" y="6" width="12" height="12"/>') : ""}
                 </div>
@@ -1957,6 +1968,243 @@
         while (box.children.length > 3) box.firstElementChild.remove();
         setTimeout(() => el.remove(), 5000);
     }
+
+    // ── Music Player ────────────────────────────────────────
+    const PLAY_PATH = '<polygon points="6 3 20 12 6 21 6 3"/>';
+    const PAUSE_PATH = '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>';
+    const MUSIC_TYPES = { flac: "audio/flac", mp3: "audio/mpeg", m4a: "audio/mp4", opus: 'audio/ogg; codecs="opus"' };
+    const music = $("#music-player");
+    let _playlist = [], _track = -1;
+    let _loads = 0;        // a later load makes an older error check void
+    let _heard = false;    // a track of this list has played
+    let _seeking = false;  // the user moves the time bar
+    let _recent = [];   // the albums of the start page
+
+    function playBtn(title, call) {
+        return `<button type="button" class="btn-preview btn-play" title="Play" aria-label="Play ${esc(title)}" onclick="${call}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${PLAY_PATH}</svg></button>`;
+    }
+
+    const fileUrl = (kind, path) => `/api/files/${kind}?path=${encodeURIComponent(path)}`;
+
+    function toTrack(path, { title, artist, album } = {}, cover = "") {
+        return { path, title: title || path.split("/").pop(), artist: artist || "", album: album || "", cover: cover || fileUrl("cover", path) };
+    }
+
+    // The tracks of one album: each file one time, in the order of the numbers in the names.
+    function albumTracks(items) {
+        const byPath = new Map(items.filter((i) => i.path).map((i) => [i.path, i]));
+        const fileName = (path) => path.split("/").pop();
+        return [...byPath.keys()]
+            .sort((a, b) => fileName(a).localeCompare(fileName(b), undefined, { numeric: true }))
+            .map((path) => toTrack(path, byPath.get(path), byPath.get(path).cover_url));
+    }
+
+    function playList(tracks, start = 0) {
+        if (!tracks[start]) return;
+        _playlist = tracks;
+        _heard = false;
+        _loadTrack(start);
+    }
+
+    window.sfPlayFile = function (path) {
+        const files = fileState.files.files;
+        playList(files.map((f) => toTrack(f.path, f.metadata || { title: f.name })), files.findIndex((f) => f.path === path));
+    };
+    window.sfPlayTask = function (id) {
+        const task = queueData.find((t) => String(t.id) === id);
+        if (task?.output_path) playList([toTrack(task.output_path, task, task.cover_url)]);
+    };
+    // No request before play(): an iPhone allows sound only directly after the tap.
+    window.sfPlayRecent = function (index) {
+        playList(albumTracks(_recent[index]?.items || []));
+    };
+
+    // Runs without a wait, so that play() still belongs to the tap.
+    function _loadTrack(index) {
+        _track = index;
+        _loads++;
+        _seeking = false;
+        const track = _playlist[index];
+        _stopPreview();
+        $("#player").classList.remove("hidden");
+        document.documentElement.classList.add("has-player");
+        $("#player-title").textContent = track.title;
+        $("#player-title").title = track.title;
+        $("#player-artist").textContent = track.artist;
+        $("#player-cover").src = track.cover;
+        _showMetadata(track);
+        const ext = track.path.split(".").pop().toLowerCase();
+        if (MUSIC_TYPES[ext] && !music.canPlayType(MUSIC_TYPES[ext])) {
+            _unload();
+            _showTime();
+            _skip(`This browser cannot play ${fileFormat(track.path)} files.`);
+            return;
+        }
+        music.src = fileUrl("stream", track.path);
+        _showTime();
+        _playMusic();
+    }
+
+    function _unload() {
+        _loads++;
+        music.pause();
+        music.removeAttribute("src");
+        music.load();
+    }
+
+    function _playMusic() {
+        _stopPreview();
+        // A file that cannot play also sends "error". A blocked start stays paused.
+        music.play()?.catch(() => {});
+    }
+
+    // Only forward, and it stops at the last track, so bad files cannot make a loop.
+    function _skip(reason) {
+        toast(reason, "error");
+        if (_track < _playlist.length - 1) _loadTrack(_track + 1);
+    }
+
+    async function _musicFailed() {
+        const track = _playlist[_track];
+        const src = music.getAttribute("src");
+        const code = music.error?.code;
+        const load = _loads;
+        if (!track || !src || code === 1) return;
+        _showState();
+        let status = 0;
+        try { status = (await fetch(src, { method: "HEAD" })).status; } catch (e) { /* no connection */ }
+        if (load !== _loads) return;
+        const missing = "The file was not found in the download folder.";
+        // Nothing played yet: probably the whole folder is outside the download folder.
+        if (status === 404) (_heard ? _skip : (reason) => toast(reason, "error"))(missing);
+        // Without the server the next track fails too.
+        else if (!status || status >= 500 || code === 2) toast("The connection to the server was lost.", "error");
+        else if (code === 3) _skip("This file is damaged, or this browser cannot decode it.");
+        else _skip(`This browser cannot play ${fileFormat(track.path)} files.`);
+    }
+
+    function togglePlay() {
+        if (!_playlist[_track]) return;
+        if (music.error || !music.getAttribute("src")) _loadTrack(_track);
+        else if (music.paused) _playMusic();
+        else music.pause();
+    }
+
+    function nextTrack() {
+        if (_track < _playlist.length - 1) _loadTrack(_track + 1);
+    }
+
+    function previousTrack() {
+        if (music.currentTime > 3) music.currentTime = 0;
+        else if (_track > 0) _loadTrack(_track - 1);
+    }
+
+    function closePlayer() {
+        _playlist = [];
+        _track = -1;
+        _unload();
+        $("#player").classList.add("hidden");
+        document.documentElement.classList.remove("has-player");
+        _showMetadata(null);
+        $(".nav-tab.active").focus({ preventScroll: true });
+    }
+
+    function _showState() {
+        const playing = !music.paused;
+        $("#player-play").setAttribute("aria-label", playing ? "Pause" : "Play");
+        $("#player-play").title = playing ? "Pause" : "Play";
+        $("#player-play-icon").innerHTML = playing ? PAUSE_PATH : PLAY_PATH;
+        if (navigator.mediaSession) navigator.mediaSession.playbackState = !_playlist.length ? "none" : playing ? "playing" : "paused";
+    }
+
+    function _showTime() {
+        const length = Number.isFinite(music.duration) ? music.duration : 0;
+        const now = Math.min(music.currentTime || 0, length);
+        const seek = $("#player-seek");
+        seek.max = Math.floor(length);
+        if (!_seeking) seek.value = Math.floor(now);
+        seek.disabled = !length;
+        if (!_seeking) _showPosition(now, length);
+        $("#player-length").textContent = _timeText(length);
+        for (const [button, off] of [[$("#player-previous"), _track <= 0 && now <= 3], [$("#player-next"), _track >= _playlist.length - 1]]) {
+            // A disabled button loses the focus.
+            if (off && document.activeElement === button) $("#player-play").focus();
+            button.disabled = off;
+        }
+        if (length) navigator.mediaSession?.setPositionState?.({ duration: length, position: now, playbackRate: music.playbackRate || 1 });
+    }
+
+    const _timeText = (seconds) => fmtDuration(seconds * 1000) || "0:00";
+
+    function _showPosition(now, length) {
+        $("#player-seek").setAttribute("aria-valuetext", `${_timeText(now)} of ${_timeText(length)}`);
+        $("#player-time").textContent = _timeText(now);
+    }
+
+    // The lock screen of a phone.
+    function _showMetadata(track) {
+        if (!navigator.mediaSession || !window.MediaMetadata) return;
+        try {
+            navigator.mediaSession.metadata = track && new window.MediaMetadata({
+                title: track.title, artist: track.artist, album: track.album, artwork: [{ src: track.cover }],
+            });
+        } catch (e) { /* a cover address that is not valid must not stop the music */ }
+    }
+
+    if (navigator.mediaSession) {
+        const actions = {
+            play: () => { if (music.paused) togglePlay(); },
+            pause: () => music.pause(),
+            previoustrack: previousTrack,
+            nexttrack: nextTrack,
+            seekto: (e) => { music.currentTime = e.seekTime; },
+        };
+        for (const [name, run] of Object.entries(actions)) {
+            try { navigator.mediaSession.setActionHandler(name, run); } catch (e) { /* not supported */ }
+        }
+    }
+
+    music.addEventListener("play", () => { _stopPreview(); _showState(); });
+    music.addEventListener("pause", _showState);
+    music.addEventListener("ended", () => { _showState(); nextTrack(); });
+    music.addEventListener("error", _musicFailed);
+    for (const type of ["timeupdate", "durationchange", "emptied"]) music.addEventListener(type, _showTime);
+    $("#preview-player").addEventListener("play", () => music.pause());
+    $("#player-play").addEventListener("click", togglePlay);
+    $("#player-previous").addEventListener("click", previousTrack);
+    $("#player-next").addEventListener("click", nextTrack);
+    $("#player-close").addEventListener("click", closePlayer);
+    music.addEventListener("playing", () => { _heard = true; });
+    // The position is set on release, so that a move does not start many range requests.
+    $("#player-seek").addEventListener("input", () => {
+        _seeking = true;
+        _showPosition(Number($("#player-seek").value), Number($("#player-seek").max));
+    });
+    $("#player-seek").addEventListener("change", () => {
+        _seeking = false;
+        music.currentTime = Number($("#player-seek").value);
+    });
+    // A move that ends where it started sends no "change".
+    for (const type of ["pointerup", "pointercancel", "blur"]) {
+        $("#player-seek").addEventListener(type, () => setTimeout(() => { _seeking = false; }));
+    }
+
+    // ── Logo ────────────────────────────────────────────────
+    // To the start page without a load, which would stop the music.
+    $(".logo a").addEventListener("click", (e) => {
+        if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        _searchSeq++;
+        _searching = false;
+        _latestSearchPayload = null;
+        _resetResultRows();
+        for (const input of [searchInput, searchTrackInput, searchArtistInput, searchAlbumInput]) input.value = "";
+        _syncSearchButton();
+        hideAll();
+        empty.classList.remove("hidden");
+        $('.nav-tab[data-page="search"]').click();  // loads "Recent downloads" again
+        window.scrollTo(0, 0);
+    });
 
     // ── Preview Player ────────────────────────────────────────
     const PREVIEW_PLAY_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>';

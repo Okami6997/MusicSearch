@@ -7,9 +7,14 @@ os.environ.setdefault("EVENTLET_NO_GREENDNS", "yes")  # same as in Docker
 try:
     import eventlet
     eventlet.monkey_patch()
+    from eventlet import tpool
     _async_mode = "eventlet"
+    _run_off_main_thread = tpool.execute
 except Exception:
     _async_mode = "threading"
+
+    def _run_off_main_thread(function, *args):
+        return function(*args)
 
 import hmac
 import hashlib
@@ -22,9 +27,10 @@ from datetime import datetime
 from threading import Lock, Thread
 from urllib.parse import urlsplit
 
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, send_file
 from flask_socketio import SocketIO, emit
 from werkzeug.middleware.proxy_fix import ProxyFix
+from werkzeug.wsgi import FileWrapper
 
 import requests as http_requests
 
@@ -1855,6 +1861,62 @@ def files_delete():
         return jsonify(results)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+def _playable_file() -> str | None:
+    return filemanager.playable_path(request.args.get("path", ""), settings["output_dir"])
+
+
+_FILE_HEADERS = {"Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff"}
+
+
+def _file_not_found():
+    # One answer, so it does not tell which files exist outside the folder.
+    return jsonify({"error": "File not found"}), 404
+
+
+# Large, because each block costs a change of thread.
+STREAM_BLOCK = 256 * 1024
+
+
+def _read_blocks(body):
+    """The blocks of a file response. A read blocks all of eventlet, so a slow disk needs another thread."""
+    blocks = iter(body)
+    end = object()
+    while (block := _run_off_main_thread(next, blocks, end)) is not end:
+        yield block
+
+
+@app.route("/api/files/stream", methods=["GET"])
+def files_stream():
+    """Send an audio file of the download folder, with range requests."""
+    path = _playable_file()
+    if not path:
+        return _file_not_found()
+    # Not the wrapper of gunicorn: it cannot seek, so a range would read the file from its start.
+    request.environ["wsgi.file_wrapper"] = lambda file, _size: FileWrapper(file, STREAM_BLOCK)
+    response = send_file(path, mimetype=filemanager.AUDIO_TYPES[os.path.splitext(path)[1].lower()], conditional=True)
+    body = response.response
+    response.response = _read_blocks(body)
+    response.direct_passthrough = False  # so that the server closes the response, and with it the file
+    response.call_on_close(body.close)
+    response.headers.update(_FILE_HEADERS)
+    return response
+
+
+@app.route("/api/files/cover", methods=["GET"])
+def files_cover():
+    """Send the embedded cover of an audio file of the download folder."""
+    path = _playable_file()
+    try:
+        cover = _run_off_main_thread(filemanager.read_cover, path) if path else None
+    except Exception:
+        cover = None  # a broken file has no cover
+    if not cover:
+        return _file_not_found()
+    return app.response_class(cover[0], mimetype=cover[1], headers={
+        "Cache-Control": "private, max-age=300", **_FILE_HEADERS,
+    })
 
 
 # ── History routes ───────────────────────────────────────────
