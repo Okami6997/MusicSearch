@@ -23,7 +23,7 @@ from .amazon import AmazonDownloader
 from .analysis import validate_download_duration
 from .applemusic import AppleMusicDownloader
 from .deezer import DeezerDownloader
-from .filemanager import read_audio_metadata
+from .filemanager import read_audio_metadata, remove_empty_dirs
 from .history import add_download
 from .lyrics import LyricsClient
 from .metadata import Metadata, download_cover, embed_metadata
@@ -894,6 +894,11 @@ class DownloadManager:
 
         raise ValueError("; ".join(errors) or "No source has this track")
 
+    def change_library(self, change: Callable, *args):
+        """Run change(*args) while no download gets a work folder or a final name."""
+        with self._library_lock:
+            return change(*args)
+
     def _make_work_dir(self, album_dir: str) -> str:
         # The lock stops another task of the album from removing the empty folder in between.
         with self._library_lock:
@@ -903,17 +908,9 @@ class DownloadManager:
     def _remove_work_dir(self, work_dir: str):
         """Remove a work folder, and the folders of its album and artist if they are empty."""
         shutil.rmtree(work_dir, ignore_errors=True)
-        folder = os.path.dirname(work_dir)
         with self._library_lock:
-            for _ in range(2):
-                # The download folder itself stays, also an old one after a change of the settings.
-                if not folder.startswith(os.path.join(os.path.abspath(self.output_dir), "")):
-                    return
-                try:
-                    os.rmdir(folder)
-                except OSError:
-                    return
-                folder = os.path.dirname(folder)
+            # The download folder itself stays, also an old one after a change of the settings.
+            remove_empty_dirs(os.path.dirname(work_dir), self.output_dir, levels=2)
 
     def remove_old_work_dirs(self):
         """Remove the work folders of an app that was killed. Uses no lock, so any thread can run it."""

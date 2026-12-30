@@ -435,6 +435,12 @@ class TaskTests(OptionsTestCase):
                 self.assertEqual(self.run_task(artist="???", album="???").status, DownloadStatus.CANCELLED)
                 self.assertEqual(self.files(), ["mine", "mine/music"])
 
+    def test_an_old_download_folder_inside_the_new_one_stays(self):
+        self.manager.output_dir = os.path.join(self.tmp, "sub", "flac")
+        self.source(during=lambda: (setattr(self.manager, "output_dir", self.tmp), self.manager.cancel_all()))
+        self.assertEqual(self.run_task().status, DownloadStatus.CANCELLED)
+        self.assertEqual(self.files(), ["sub", "sub/flac"])
+
     def test_the_start_removes_the_work_folders_of_a_killed_app(self):
         own = self.manager._make_work_dir(os.path.join(self.tmp, "a", "b"))
         keep = [own, os.path.join(own, ".download-abcd_123"),  # yt-dlp works in a folder inside

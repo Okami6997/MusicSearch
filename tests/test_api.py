@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import requests
 
 import app as app_module
+from backend import filemanager
 from backend.qobuz import QobuzDownloader
 from helpers import TestCase, fake_response, write_file
 
@@ -27,6 +28,7 @@ class ApiTestCase(TestCase):
         self.tmp = self.temp_dir()
         self.manager = MagicMock()
         self.manager.add_track.return_value = "task"
+        self.manager.change_library.side_effect = lambda change, *args: change(*args)
         self.client = self.app_client(self.manager)
         self.start_object(app_module.history, "add_operation")
 
@@ -149,6 +151,153 @@ class DeleteTests(ApiTestCase):
                 [result] = self.send("POST", "/api/files/delete", json={"files": [path]}).get_json()
                 self.assertEqual((result["success"], result["error"], os.path.exists(path)),
                                  (removed, error, not removed))
+
+
+class AlbumDeleteTests(TestCase):
+    def setUp(self):
+        self.tmp = self.temp_dir()
+        self.root = os.path.join(self.tmp, "music")
+        self.manager = self.offline_manager(self.root)
+        self.client = self.app_client(self.manager)
+        app_module.settings["output_dir"] = self.root
+        self.history = self.start_object(app_module.history, "add_operation")
+
+    def add(self, *names):
+        return [write_file(os.path.join(self.root, *name.split("/"))) for name in names]
+
+    def path(self, name):
+        return os.path.join(self.root, *name.split("/"))
+
+    def info(self, path):
+        return self.client.get("/api/files/album", query_string={"path": path}).get_json()
+
+    def delete(self, path):
+        info = self.info(path)
+        files = info.get("songs", ["1.flac"]) + info.get("others", [])
+        return self.client.post("/api/files/album/delete", json={"path": path, "files": files})
+
+    def left(self):
+        return sorted(os.path.relpath(os.path.join(folder, name), self.tmp).replace(os.sep, "/")
+                      for folder, _, names in os.walk(self.tmp) for name in names if name.endswith((".flac", ".jpg")))
+
+    def test_only_a_folder_with_songs_inside_the_library_is_an_album(self):
+        self.add("loose.flac", "A/It's \"Live\"/1.flac", "A/covers/c.jpg", ".trash-1/x/1.flac", "A/.download-ab/1.flac")
+        write_file(os.path.join(self.tmp, "outside", "1.flac"))
+        os.symlink(self.path("A/It's \"Live\""), self.path("link_in"))
+        os.symlink(os.path.join(self.tmp, "outside"), self.path("link_out"))
+        cases = [("A/It's \"Live\"", True), ("A/It's \"Live\"/", True), ("", False), ("A/..", False),
+                 ("..", False), ("../outside", False), ("link_in", False), ("link_in/", False), ("link_in/.", False),
+                 ("link_out", False), ("A", False), ("A/covers", False), (".trash-1/x", False),
+                 ("A/.download-ab", False), ("loose.flac", False), ("missing", False), ("A\0", False)]
+        for name, album in cases:
+            with self.subTest(name):
+                path = self.root + "/" + name
+                response = self.client.get("/api/files/album", query_string={"path": path})
+                self.assertEqual(response.status_code, 200 if album else 404)
+                if not album:
+                    before = self.left()
+                    self.assertEqual((self.delete(path).status_code, self.left()), (404, before))
+        album = self.path("A/It's \"Live\"")
+        for body in ({}, {"path": "", "files": ["1.flac"]}, {"path": 1, "files": ["1.flac"]}, {"path": album},
+                     {"path": album, "files": []}, {"path": album, "files": "1.flac"}, {"path": album, "files": [["1.flac"]]}):
+            with self.subTest(body=body):
+                self.assertEqual(self.client.post("/api/files/album/delete", json=body).status_code, 400)
+        self.history.assert_not_called()
+
+    def test_an_artist_folder_keeps_its_albums(self):
+        self.add("A/loose.flac", "A/cover.jpg", "A/Album/1.flac")
+        info = self.info(self.path("A"))
+        self.assertEqual((info["name"], info["songs"], info["others"], info["folders"]), ("A", ["loose.flac"], ["cover.jpg"], 1))
+        self.assertEqual(self.info(self.path("A/Album"))["name"], "A / Album")
+        self.assertEqual(self.delete(self.path("A")).get_json(),
+                         {"songs": 1, "others": 1, "kept": 0, "errors": [], "folder_removed": False})
+        self.assertEqual(self.left(), ["music/A/Album/1.flac"])
+        self.history.assert_called_once()
+        # The last album takes its empty artist with it, but never the download folder.
+        self.assertTrue(self.delete(self.path("A/Album")).get_json()["folder_removed"])
+        self.assertEqual(os.listdir(self.root), [])
+
+    def test_only_the_files_that_the_user_saw_are_deleted(self):
+        self.add("A/Album/1.flac", "A/Album/new.flac", "A/Album/new.jpg", "A/Other/1.flac")
+        result = self.client.post("/api/files/album/delete", json={
+            "path": self.path("A/Album"), "files": ["1.flac", "gone.flac", "../Other/1.flac", self.path("A/Other/1.flac")]}).get_json()
+        self.assertEqual(result, {"songs": 1, "others": 0, "kept": 1, "errors": [], "folder_removed": False})
+        self.assertEqual(self.left(), ["music/A/Album/new.flac", "music/A/Album/new.jpg", "music/A/Other/1.flac"])
+
+    def test_a_history_error_does_not_hide_the_deletion(self):
+        self.add("A/Album/1.flac")
+        self.history.side_effect = OSError("disk full")
+        with self.assertLogs(app_module.app.logger, "ERROR"):
+            self.assertEqual(self.delete(self.path("A/Album")).get_json()["songs"], 1)
+
+    def test_a_file_that_fails_does_not_stop_the_others(self):
+        stuck = self.add("A/Album/1.flac", "A/Album/2.flac", "A/Album/cover.jpg")[0]
+        remove = os.remove
+
+        def refuse(path):
+            if path.endswith("1.flac"):
+                raise PermissionError("read only")
+            remove(path)
+
+        with patch.object(filemanager.os, "remove", refuse):
+            result = self.delete(self.path("A/Album")).get_json()
+        self.assertEqual((result["songs"], result["others"], result["folder_removed"]), (1, 1, False))
+        self.assertEqual([e["path"] for e in result["errors"]], [os.path.realpath(stuck)])
+        self.assertEqual(self.left(), ["music/A/Album/1.flac"])
+
+    def test_nothing_is_deleted_while_a_download_writes_into_the_album(self):
+        self.add("A/Album/1.flac")
+        self.manager._make_work_dir(self.path("A/Album"))
+        response = self.delete(self.path("A/Album"))
+        self.assertEqual((response.status_code, response.get_json()["error"]),
+                         (409, "A download into this album is running"))
+        self.assertEqual(self.left(), ["music/A/Album/1.flac"])
+
+    def test_both_deletions_hold_the_lock_and_leave_the_main_thread(self):
+        song = self.add("A/Album/1.flac", "A/Album/2.flac")[0]
+        held, moved = [], []
+        self.start_object(app_module, "_run_off_main_thread",
+                          lambda function, *args: (moved.append(function), function(*args))[1])
+        for name, request in (("delete_files", lambda: self.client.post("/api/files/delete", json={"files": [song]})),
+                              ("delete_album", lambda: self.delete(self.path("A/Album")))):
+            real = getattr(filemanager, name)
+            with self.subTest(name), patch.object(filemanager, name, side_effect=lambda *args: (
+                    held.append(self.manager._library_lock.locked()), real(*args))[1]):
+                self.assertEqual(request().status_code, 200)
+                self.assertIs(moved[-1], getattr(filemanager, name))
+        self.assertEqual(held, [True, True])
+
+    def test_a_download_waits_until_the_album_is_deleted(self):
+        album, made = self.path("A/Album"), []
+        download = threading.Thread(target=lambda: made.append(self.manager._make_work_dir(album)))
+
+        def change():
+            download.start()
+            download.join(0.2)
+            return list(made)
+
+        self.assertEqual(self.manager.change_library(change), [])
+        download.join(10)
+        self.assertTrue(os.path.isdir(made[0]))
+
+    def test_a_single_delete_removes_empty_folders_only_inside_the_library(self):
+        outside = write_file(os.path.join(self.tmp, "other", "Album", "1.flac"))
+        files = [outside, *self.add("A/Gone/1.flac", "A/Covered/1.flac"), *self.add("B/Gone/1.flac", "loose.flac")]
+        self.add("A/Covered/cover.jpg")
+        results = self.client.post("/api/files/delete", json={"files": files}).get_json()
+        self.assertEqual([r["success"] for r in results], [True] * 5)
+        self.assertEqual(sorted(os.listdir(self.root)), ["A"])
+        self.assertEqual(os.listdir(self.path("A")), ["Covered"])
+        self.assertTrue(os.path.isdir(os.path.dirname(outside)))
+
+    def test_the_file_lists_name_the_library_and_sort_the_folders(self):
+        self.add("b/2/1.flac", "b/1/1.flac", "C/1.flac", "a/1.flac")
+        for route in (f"audio?path={self.root}", f"search?path={self.root}&q=1"):
+            with self.subTest(route):
+                data = self.client.get(f"/api/files/{route}").get_json()
+                self.assertEqual(data["library"], self.root)
+                self.assertEqual([os.path.relpath(f["path"], self.root).replace(os.sep, "/") for f in data["files"]],
+                                 ["a/1.flac", "b/1/1.flac", "b/2/1.flac", "C/1.flac"])
 
 
 class DownloadHistoryTests(ApiTestCase):

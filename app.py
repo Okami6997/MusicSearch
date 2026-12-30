@@ -1889,6 +1889,7 @@ def files_audio():
             "total": total,
             "has_more": (offset + limit) < total,
             "offset": offset,
+            "library": settings["output_dir"],
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1921,6 +1922,7 @@ def files_search():
             "total": total,
             "has_more": (offset + limit) < total,
             "offset": offset,
+            "library": settings["output_dir"],
         })
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -1976,12 +1978,48 @@ def files_delete():
     if not files:
         return jsonify({"error": "files required"}), 400
     try:
-        results = filemanager.delete_files(files)
+        results = download_manager.change_library(
+            _run_off_main_thread, filemanager.delete_files, files, settings["output_dir"])
         success_count = sum(1 for r in results if r.get("success"))
         history.add_operation("delete", files, f"Deleted: {success_count}/{len(files)}")
         return jsonify(results)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/files/album", methods=["GET"])
+def files_album():
+    """What the deletion of an album folder would remove."""
+    info = _run_off_main_thread(filemanager.album_info, request.args.get("path", ""), settings["output_dir"])
+    if not info:
+        return _file_not_found()
+    return jsonify(info)
+
+
+@app.route("/api/files/album/delete", methods=["POST"])
+def files_album_delete():
+    """Delete the files of an album folder that the user confirmed."""
+    body = request.get_json(silent=True) or {}
+    path, files = body.get("path"), body.get("files")
+    if not path or not isinstance(path, str):
+        return jsonify({"error": "path required"}), 400
+    if not files or not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        return jsonify({"error": "files required"}), 400
+    try:
+        result = download_manager.change_library(
+            _run_off_main_thread, filemanager.delete_album, path, settings["output_dir"], files)
+    except filemanager.FolderBusy:
+        return jsonify({"error": "A download into this album is running"}), 409
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+    if not result:
+        return _file_not_found()
+    try:
+        history.add_operation("delete", [path], f"Deleted album: {result['songs']} songs, "
+                              f"{result['others']} other files, {len(result['errors'])} errors")
+    except Exception:  # the files are gone, so the request did not fail
+        app.logger.exception("Could not add the deletion to the history")
+    return jsonify(result)
 
 
 def _playable_file() -> str | None:

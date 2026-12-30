@@ -7,7 +7,7 @@ const helpers = require("./helpers");
 
 const HELPERS = ["serviceBadge", "fmtDuration", "fmtSize", "previewBtn", "_previewUrl", "_noPreview",
     "coverImg", "_plural", "_optionsBtn", "_trackButtons", "playBtn", "PLAY_PATH"];
-const FILES = ["renderFileRow", "renderFileMetaSummary", "fileFormat", "emptyState"];
+const FILES = ["renderFileRow", "renderFileMetaSummary", "fileFormat", "emptyState", "folderOf", "pathParts", "renderFolderRow"];
 const QUEUE = ["IN_LIBRARY", "renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText"];
 const FOLDERS = { files: { input: "#files-path", list: "#files-list" }, analysis: { input: "#analysis-path", list: "#analysis-files" }, resample: { input: "#resample-dir", list: "#resample-files" } };
 
@@ -219,7 +219,7 @@ test("synchronous renderers escape every field", () => {
 test("link views and file lists escape every field", () => {
     const app = load([...COLLECTION,
         "showFiles", "updateSelection", "getSelectedFiles", ...FILES],
-    { folders: FOLDERS, fileState: { analysis: { files: [] }, files: { files: [] } } });
+    { folders: FOLDERS, fileState: { analysis: { files: [] }, files: { files: [], path: "/m", library: "/m" } } });
     const c = app.context;
     const html = (selector) => app.$(selector).innerHTML;
     const evilTrack = track(EVIL);
@@ -240,6 +240,15 @@ test("link views and file lists escape every field", () => {
         c.showFiles(page, [{ path: EVIL, name: EVIL, size: 1 }], { append: true });
         clean(html(FOLDERS[page].list), "file list, next page");
     }
+});
+
+test("a folder header escapes its names and passes the folder to its button", () => {
+    const { context } = load(FILES);
+    for (const s of TITLES.map((t) => t.replace(/[\\/]/g, ""))) {
+        const html = context.renderFolderRow(`/m/${s}`, "/m", "/m");
+        assert.deepStrictEqual(clicks(html)[0].args, [`/m/${s}`]);
+    }
+    clean(context.renderFolderRow(`/m/${EVIL.replace(/\//g, "")}`, "/m", "/m"), "folder header");
 });
 
 test("detail modal escapes the error text", async () => {

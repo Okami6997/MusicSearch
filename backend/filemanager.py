@@ -43,6 +43,85 @@ def is_hidden_dir(name: str) -> bool:
     return name.startswith((".download-", ".trash-")) or name in SYSTEM_DIRS
 
 
+def remove_empty_dirs(folder: str, root: str, levels: int = -1):
+    """Remove a folder and its parents while they are empty and strictly inside root. -1: no limit of levels."""
+    root = os.path.join(os.path.abspath(root), "")
+    folder = os.path.abspath(folder)
+    while levels and folder.startswith(root):
+        try:
+            os.rmdir(folder)
+        except OSError:
+            return
+        folder = os.path.dirname(folder)
+        levels -= 1
+
+
+class FolderBusy(Exception):
+    """A download writes into the folder."""
+
+
+def _album(path: str, root: str) -> tuple[str, list, list, list] | None:
+    """The real path, songs, other files and subfolders of a folder that can be deleted as an album."""
+    try:
+        given = path.rstrip(os.sep)
+        # A link with "/" or "/." behind it would pass as its target.
+        if os.path.basename(given) in ("", ".", "..") or os.path.islink(given):
+            return None
+        real, real_root = os.path.realpath(path), os.path.realpath(root)
+        if not real.startswith(os.path.join(real_root, "")):
+            return None
+        if any(map(is_hidden_dir, os.path.relpath(real, real_root).split(os.sep))):
+            return None
+        songs, others, folders = [], [], []
+        with os.scandir(real) as entries:
+            for entry in entries:
+                if entry.is_dir():
+                    folders.append(entry.name)
+                elif os.path.splitext(entry.name)[1].lower() in AUDIO_EXTS:
+                    songs.append(entry.name)
+                else:
+                    others.append(entry.name)
+    except (OSError, ValueError):
+        return None
+    return (real, sorted(songs), sorted(others), folders) if songs else None
+
+
+def album_info(path: str, root: str) -> dict | None:
+    """What the deletion of an album folder removes, or None if the folder is not one."""
+    album = _album(path, root)
+    if not album:
+        return None
+    real, songs, others, folders = album
+    name = " / ".join(os.path.relpath(real, os.path.realpath(root)).split(os.sep))
+    return {"path": real, "name": name, "songs": songs, "others": others, "folders": len(folders)}
+
+
+def delete_album(path: str, root: str, files: list[str]) -> dict | None:
+    """Delete these files (names) of an album folder. Never the subfolders: an artist folder can have loose songs.
+
+    A file that came after the user saw the list stays.
+    """
+    album = _album(path, root)
+    if not album:
+        return None
+    real, songs, others, folders = album
+    if any(name.startswith(".download-") for name in folders):
+        raise FolderBusy
+    result = {"songs": 0, "others": 0, "errors": [], "folder_removed": False,
+              "kept": len(set(songs).difference(files))}
+    for kind, names in (("songs", songs), ("others", others)):
+        for name in filter(set(files).__contains__, names):
+            file = os.path.join(real, name)
+            try:
+                os.remove(file)
+                result[kind] += 1
+            except OSError as e:
+                result["errors"].append({"path": file, "error": str(e)})
+    remove_empty_dirs(real, os.path.realpath(root))
+    result["folder_removed"] = not os.path.exists(real)
+    return result
+
+
 def list_directory(dir_path: str) -> list[dict]:
     """List contents of a directory recursively."""
     if not os.path.isdir(dir_path):
@@ -72,7 +151,7 @@ def list_audio_files(dir_path: str) -> list[dict]:
 
     result = []
     for root, dirs, files in os.walk(dir_path):
-        dirs[:] = [d for d in dirs if not is_hidden_dir(d)]
+        dirs[:] = sorted((d for d in dirs if not is_hidden_dir(d)), key=str.lower)
         for name in sorted(files):
             ext = os.path.splitext(name)[1].lower()
             if ext in AUDIO_EXTS:
@@ -116,7 +195,7 @@ def search_audio_files(dir_path: str, query: str = "", metadata_filters: dict | 
     needs_metadata = bool(q or filters)
     results = []
     for root, dirs, files in os.walk(dir_path):
-        dirs[:] = [d for d in dirs if not is_hidden_dir(d)]
+        dirs[:] = sorted((d for d in dirs if not is_hidden_dir(d)), key=str.lower)
         for name in sorted(files):
             ext = os.path.splitext(name)[1].lower()
             if ext not in AUDIO_EXTS:
@@ -364,8 +443,8 @@ def get_file_sizes(files: list[str]) -> dict[str, int]:
     return {fp: os.path.getsize(fp) for fp in files if os.path.isfile(fp)}
 
 
-def delete_files(files: list[str]) -> list[dict]:
-    """Delete audio files. Returns list of {path, success, error}."""
+def delete_files(files: list[str], root: str = "") -> list[dict]:
+    """Delete audio files. Returns list of {path, success, error}. Inside root, empty folders go too."""
     results = []
     for fp in files:
         result = {"path": fp, "success": False, "error": ""}
@@ -377,6 +456,8 @@ def delete_files(files: list[str]) -> list[dict]:
             else:
                 os.remove(fp)
                 result["success"] = True
+                if root:
+                    remove_empty_dirs(os.path.realpath(os.path.dirname(fp)), os.path.realpath(root))
         except Exception as e:
             result["error"] = str(e)
         results.append(result)
