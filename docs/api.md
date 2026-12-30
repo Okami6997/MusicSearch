@@ -88,6 +88,14 @@ A restart keeps the waiting and failed tasks. A download that the restart stops 
 | POST | `/api/files/rename/preview` | `files`, `format` | Shows the new names. |
 | POST | `/api/files/rename` | `files`, `format` | Renames files and updates their tags. |
 | POST | `/api/files/delete` | `files` | Deletes audio files. Other file types are refused. |
+| GET | `/api/files/album` | `path` | Shows what the deletion of an album folder removes: `path`, `name`, `songs` and `others` (file names) and `folders` (number of subfolders). |
+| POST | `/api/files/album/delete` | `path`, `files` (the names from `songs` and `others`) | Deletes these files of an album folder, also the files that are not audio. Other files and subfolders stay. |
+
+`/api/files/audio` and `/api/files/search` also return `library`, the download folder.
+
+An album folder is a folder inside the download folder that has at least one audio file directly in it. It is not a symlink or a hidden folder. Other paths give 404. While a download writes into the folder, the deletion gives 409. The result has `songs` and `others` (number of deleted files), `kept` (number of songs that were not in `files`), `errors` (`path`, `error`) and `folder_removed`.
+
+Both deletions remove a folder that becomes empty, and its empty parents, only inside the download folder. The download folder stays.
 
 ## Analysis and conversion
 

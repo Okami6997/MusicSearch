@@ -376,6 +376,9 @@ div.loading { display: flex; align-items: center; justify-content: center; gap: 
 .file-row .file-name { flex: none; }
 .file-row .file-name.file-full { display: block; white-space: normal; overflow-wrap: anywhere; }
 .file-base { font-size: 12px; color: var(--text-3); overflow-wrap: anywhere; }
+.file-row.file-folder { background: var(--surface-2); }
+.file-row.file-folder .file-name { display: block; flex: 1; white-space: normal; overflow-wrap: anywhere; font-weight: 600; }
+.file-folder .btn-quiet { padding: 0 8px; font-size: 13px; }
 .rename-preview table { overflow-wrap: anywhere; }
 .selected-count { margin-right: auto; font-size: 13px; color: var(--text-2); }
 .sticky-actions { position: sticky; bottom: var(--player); z-index: 10; padding-bottom: 12px; background: var(--bg); }

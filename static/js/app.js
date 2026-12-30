@@ -917,6 +917,10 @@
         $(list).addEventListener("change", (e) => {
             if (e.target.classList.contains("file-check-all")) {
                 $$(`${list} .file-check`).forEach((cb) => cb.checked = e.target.checked);
+            } else if (e.target.classList.contains("file-check-folder")) {
+                $$(`${list} .file-check`).forEach((cb) => {
+                    if (folderOf(cb.value) === e.target.value) cb.checked = e.target.checked;
+                });
             }
             updateSelection(page);
         });
@@ -928,7 +932,7 @@
             const page = tab.dataset.page;
             if (!folders[page] || (getSelectedFiles(page).length && !fileState[page].stale)) return;
             await fillDownloadDir();
-            loadFolder(page, fileState[page].criteria);
+            reopenFolder(page);
         });
     });
 
@@ -974,6 +978,16 @@
         loadFolder("files");
     }
 
+    // A deletion can remove the opened folder too. Then the download folder opens.
+    async function reopenFolder(page) {
+        const { criteria } = fileState[page];
+        await loadFolder(page, criteria);
+        if (!fileState[page].gone) return;
+        $(folders[page].input).value = "";
+        await fillDownloadDir();
+        await loadFolder(page, criteria);
+    }
+
     async function loadFolder(page, criteria = null) {
         const path = $(folders[page].input).value.trim();
         if (!path) return;
@@ -999,9 +1013,11 @@
             if (fileState[page] !== state) return;
             state.offset += files.length;
             state.hasMore = data.has_more;
+            state.library = data.library;
             showFiles(page, files, { append: !first });
         } catch (e) {
             if (fileState[page] !== state) return;
+            state.gone = first && e.message.startsWith("Directory not found");
             if (first) $(folders[page].list).innerHTML = emptyState("Cannot open this folder", e.message);
             else toast(e.message, "error");
         } finally {
@@ -1030,7 +1046,15 @@
         state.files.push(...files);
         _unwatchSentinel(sentinel);
         $(`#${sentinel}`)?.remove();
-        const rows = files.map((f) => renderFileRow(f, page, checked)).join("");
+        const rows = files.map((f) => {
+            let header = "";
+            // The songs of a folder follow each other, also over two pages of the list.
+            if (page === "files" && folderOf(f.path) !== state.folder) {
+                state.folder = folderOf(f.path);
+                header = renderFolderRow(state.folder, state.path, state.library);
+            }
+            return header + renderFileRow(f, page, checked);
+        }).join("");
         if (append) {
             list.insertAdjacentHTML("beforeend", rows);
         } else if (files.length) {
@@ -1094,6 +1118,33 @@
         `;
     }
 
+    // A backslash is a separator only in a Windows path. Elsewhere it can be part of a name.
+    function folderOf(path) {
+        return path.replace(path.startsWith("/") ? /\/+[^/]*$/ : /[\\/]+[^\\/]*$/, "");
+    }
+
+    function pathParts(path) {
+        return path.split(path.startsWith("/") ? /\/+/ : /[\\/]+/).filter(Boolean);
+    }
+
+    function renderFolderRow(folder, opened, library) {
+        const parts = pathParts(folder), top = pathParts(opened), root = pathParts(library || "");
+        const name = parts.slice(top.length).join(" / ") || top[top.length - 1] || folder;
+        const inLibrary = root.length && parts.length > root.length && root.every((part, i) => parts[i] === part);
+        const button = inLibrary
+            ? `<button type="button" class="btn-quiet" aria-label="Delete album ${esc(name)}" onclick="window.sfDeleteAlbum('${escJs(folder)}')">Delete album</button>`
+            : "";
+        return `
+            <div class="file-row file-folder">
+                <label class="checkbox-label file-pick" title="${esc(folder)}">
+                    <input type="checkbox" class="file-check-folder" value="${esc(folder)}">
+                    <span class="file-name">${esc(name)}</span>
+                </label>
+                ${button}
+            </div>
+        `;
+    }
+
     function getSelectedFiles(page = "files") {
         return [...$$(`${folders[page].list} .file-check:checked`)].map((cb) => cb.value);
     }
@@ -1105,6 +1156,20 @@
             const total = $$(`${folders[page].list} .file-check`).length;
             all.checked = count > 0 && count === total;
             all.indeterminate = count > 0 && count < total;
+        }
+        const folderBoxes = [...$$(`${folders[page].list} .file-check-folder`)];
+        if (folderBoxes.length) {
+            const inFolder = new Map();
+            $$(`${folders[page].list} .file-check`).forEach((cb) => {
+                const folder = folderOf(cb.value);
+                if (!inFolder.has(folder)) inFolder.set(folder, []);
+                inFolder.get(folder).push(cb.checked);
+            });
+            folderBoxes.forEach((box) => {
+                const rows = inFolder.get(box.value) || [];
+                box.checked = rows.length > 0 && rows.every(Boolean);
+                box.indeterminate = !box.checked && rows.some(Boolean);
+            });
         }
         const text = `${count} selected`;
         if (page === "files") {
@@ -1211,9 +1276,69 @@
     // The reload hides the button that had the focus, so the list takes it.
     function reloadChangedFiles() {
         markStale("analysis", "resample");
-        loadFolder("files", fileState.files.criteria);
+        reopenFolder("files");
         $("#files-list").focus({ preventScroll: true });
     }
+
+    // A reload goes back to the top of the list, which is far away in a large library.
+    function dropFolder(folder) {
+        const state = fileState.files;
+        const files = state.files.filter((f) => folderOf(f.path) !== folder);
+        // An empty list needs its message. A page that loads now has the old offset.
+        if (!files.length || state.loading) return false;
+        $$("#files-list .file-check-folder, #files-list .file-check").forEach((box) => {
+            const of = box.classList.contains("file-check-folder") ? box.value : folderOf(box.value);
+            if (of === folder) box.closest(".file-row").remove();
+        });
+        state.offset -= state.files.length - files.length;
+        state.files = files;
+        if (state.folder === folder) state.folder = "";
+        markStale("analysis", "resample");
+        updateSelection("files");
+        $("#files-list").focus({ preventScroll: true });
+        return true;
+    }
+
+    let _deletingAlbum = false;
+    window.sfDeleteAlbum = async function (path) {
+        // The dialog waits for the server. A second click must not change it to another album.
+        if (_deletingAlbum) return;
+        _deletingAlbum = true;
+        try {
+            const info = await (await fetch(`/api/files/album?${new URLSearchParams({ path })}`)).json();
+            if (info.error) throw new Error(info.error);
+            if (_dialogs.length) return; // it opened while the server was busy
+            let other = "";
+            if (info.others.length) {
+                const names = info.others.slice(0, 3).join(", ");
+                const more = info.others.length > 3 ? ` and ${info.others.length - 3} more` : "";
+                other = ` and ${_plural(info.others.length, "other file")} (${names}${more})`;
+            }
+            if (!await confirmAction({
+                title: `Delete "${info.name}"?`,
+                text: `This removes ${_plural(info.songs.length, "song")}${other} from the disk. You cannot undo it.${info.folders ? " Its subfolders stay." : ""}`,
+                action: "Delete album",
+            })) return;
+            const state = fileState.files, { offset, hasMore } = state;
+            const resp = await fetch("/api/files/album/delete", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ path, files: [...info.songs, ...info.others] }),
+            });
+            const data = await resp.json();
+            if (data.error) throw new Error(data.error);
+            if (data.errors.length) toast(`Could not delete ${_plural(data.errors.length, "file")}. ${data.errors[0].error}`, "error");
+            else toast(`Deleted "${info.name}"`, "success");
+            // Songs that stay, or a page that came during the deletion, need the new list.
+            const same = !data.errors.length && !data.kept && fileState.files === state
+                && state.offset === offset && state.hasMore === hasMore;
+            if (!same || !dropFolder(path)) reloadChangedFiles();
+        } catch (e) {
+            toast(e.message, "error");
+        } finally {
+            _deletingAlbum = false;
+        }
+    };
 
     async function deleteSelectedFiles() {
         const selected = getSelectedFiles();

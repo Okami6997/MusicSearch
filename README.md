@@ -51,7 +51,7 @@ The web interface uses the name SongsFetch.
 **Library**
 
 - A player for downloaded music on desktop and phone, with lock screen controls
-- Search by file name or tag, tag view, and deletion with confirmation
+- Search by file name or tag, tag view, and deletion of single tracks or full albums with confirmation
 - Batch rename with patterns, which also updates the tags
 - Analysis of codec, sample rate, bit depth and channels
 - Conversion of sample rate and bit depth, immediately or at a scheduled time
