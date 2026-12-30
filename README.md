@@ -30,7 +30,7 @@ The web interface uses the name SongsFetch.
 - One field for titles, artists, ISRC codes and links
 - Parallel search on all available services, with results as they arrive
 - Filters for services and result types, and separate fields for track, artist and album
-- 30-second previews for search results, where Apple Music, Spotify or the result itself has one (not for Amazon Music results)
+- 30-second previews for search results, where Apple Music, Spotify or the result itself has one
 
 **Download**
 
@@ -70,7 +70,7 @@ The web interface uses the name SongsFetch.
 | Tidal | Yes | Track, album | FLAC |
 | Qobuz | Yes | Track, album | FLAC |
 | Deezer | Yes | Track, album | FLAC |
-| Amazon Music | Not at the moment | Track, album | FLAC or M4A |
+| Amazon Music | Yes | Track, album | FLAC or M4A |
 | YouTube and YouTube Music | Yes | Track, album, playlist | Original stream |
 | SoundCloud | Yes | Track, playlist | Original stream |
 | Apple Music | Yes | Track, album, playlist | No, another source is used |
