@@ -1,6 +1,7 @@
 """Download orchestrator - manages downloads from multiple sources."""
 
 import errno
+import glob
 import os
 import re
 import shutil
@@ -53,8 +54,8 @@ class DownloadStatus(str, Enum):
     CANCELLED = "cancelled"
 
 
-class _CancelledError(Exception):
-    """Raised internally when a task is cancelled."""
+class _CancelledError(BaseException):
+    """Raised internally when a task is cancelled. Not an Exception: a source must not catch it."""
 
 
 class _InLibrary(Exception):
@@ -65,6 +66,8 @@ class _InLibrary(Exception):
         self.path = path
 
 
+# The name of a work folder shows if this process made it.
+_WORK_PREFIX = f".download-{uuid.uuid4().hex[:6]}-"
 _FINISHED = (DownloadStatus.COMPLETED, DownloadStatus.FAILED, DownloadStatus.CANCELLED)
 # Seconds before each automatic retry of a failed download.
 RETRY_DELAYS = (30, 120)
@@ -797,7 +800,7 @@ class DownloadManager:
         finally:
             # Never the folder of a file that comes from another place.
             if os.path.basename(work_dir).startswith(".download-"):
-                shutil.rmtree(work_dir, ignore_errors=True)
+                self._remove_work_dir(work_dir)
 
     @staticmethod
     def _has_real_title(task: 'DownloadTask') -> bool:
@@ -845,7 +848,6 @@ class DownloadManager:
         existing = self._in_library(task, ".mp3" if task.options.get("format") == "mp3" else ".flac")
         if existing:
             raise _InLibrary(existing)
-        os.makedirs(album_dir, exist_ok=True)
 
         sources = self._ordered_sources(links, isrc, task)
         errors = []
@@ -857,7 +859,7 @@ class DownloadManager:
         for name, fn in sources:
             print(f"[Download] '{task.title}' — trying {name}…")
             # A source writes only here, so it cannot replace or remove a file of the library.
-            work_dir = tempfile.mkdtemp(prefix=".download-", dir=album_dir)
+            work_dir = self._make_work_dir(album_dir)
             keep = False
             try:
                 path = fn(work_dir, filename, progress_cb)
@@ -890,9 +892,39 @@ class DownloadManager:
                 errors.append(f"{name}: {self._short_reason(e)}")
             finally:
                 if not keep:
-                    shutil.rmtree(work_dir, ignore_errors=True)
+                    self._remove_work_dir(work_dir)
 
         raise ValueError("; ".join(errors) or "No source has this track")
+
+    def _make_work_dir(self, album_dir: str) -> str:
+        # The lock stops another task of the album from removing the empty folder in between.
+        with self._library_lock:
+            os.makedirs(album_dir, exist_ok=True)
+            return tempfile.mkdtemp(prefix=_WORK_PREFIX, dir=album_dir)
+
+    def _remove_work_dir(self, work_dir: str):
+        """Remove a work folder, and the folders of its album and artist if they are empty."""
+        shutil.rmtree(work_dir, ignore_errors=True)
+        folder = os.path.dirname(work_dir)
+        with self._library_lock:
+            for _ in range(2):
+                # The download folder itself stays, also an old one after a change of the settings.
+                if not folder.startswith(os.path.join(os.path.abspath(self.output_dir), "")):
+                    return
+                try:
+                    os.rmdir(folder)
+                except OSError:
+                    return
+                folder = os.path.dirname(folder)
+
+    def remove_old_work_dirs(self):
+        """Remove the work folders of an app that was killed. Uses no lock, so any thread can run it."""
+        # Older versions had no mark in the name. A digit or "_" tells them from names such as ".download-complete".
+        name = re.compile(r"\.download-([0-9a-f]{6}-|(?=[a-z]*[0-9_]))[a-z0-9_]{8}")
+        for level in ("", "*", os.path.join("*", "*")):  # an empty artist or album name gives no folder
+            for path in glob.glob(os.path.join(glob.escape(self.output_dir), level, ".download-*"), include_hidden=True):
+                if _WORK_PREFIX not in path and name.fullmatch(os.path.basename(path)):
+                    shutil.rmtree(path, ignore_errors=True)
 
     @staticmethod
     def _short_reason(exc: Exception) -> str:
@@ -978,7 +1010,7 @@ class DownloadManager:
                 if e.errno != errno.EXDEV:
                     raise
                 # A pooled file system: copy next to the target, so no half file shows.
-                staging = tempfile.mkdtemp(prefix=".download-", dir=album_dir)
+                staging = tempfile.mkdtemp(prefix=_WORK_PREFIX, dir=album_dir)
                 try:
                     copy = shutil.copyfile(filepath, os.path.join(staging, "copy" + ext))
                     os.replace(copy, target)

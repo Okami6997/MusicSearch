@@ -288,6 +288,7 @@ if __name__ != "__main__" or not app.debug or os.environ.get("WERKZEUG_RUN_MAIN"
     _restore_queue()
     # Only after the restore: before it, the loop would write an empty queue over the file.
     Thread(target=_queue_saver, daemon=True).start()
+    Thread(target=_run_off_main_thread, args=(download_manager.remove_old_work_dirs,), daemon=True).start()
 _ensure_scheduler_running()
 youtube_client = YouTubeDownloader()
 

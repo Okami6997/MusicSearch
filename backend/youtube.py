@@ -1,10 +1,12 @@
 """YouTube Music and SoundCloud downloader (yt-dlp, with proxy APIs as fallback)."""
 
+import contextlib
 import os
 import re
 import shutil
 import sys
 import tempfile
+import time
 from collections import Counter
 from urllib.parse import quote
 
@@ -471,14 +473,17 @@ class YouTubeDownloader:
 
     # ── Download APIs ────────────────────────────────────────────
 
-    def _run_ytdlp(self, url: str, output_base: str) -> str:
+    def _run_ytdlp(self, url: str, output_base: str, progress_cb=None) -> str:
         """Download the best audio stream and keep its format. Returns the file path."""
+        import signal
         import subprocess
         from .proxy_config import get_proxy
 
         # On the same disk, so the last step is one rename. The path itself stays out of
         # the command, because yt-dlp expands % and $ in it.
-        with tempfile.TemporaryDirectory(prefix=".download-", dir=os.path.dirname(output_base)) as tmp:
+        # An error of the cleanup must not hide the reason of a stop. The caller removes the rest.
+        with tempfile.TemporaryDirectory(prefix=".download-", dir=os.path.dirname(output_base),
+                                         ignore_cleanup_errors=True) as tmp:
             cmd = [
                 *self._ytdlp_base_cmd(),
                 *self._yt_dlp_common_args(),
@@ -498,13 +503,26 @@ class YouTubeDownloader:
             if node_path:
                 cmd += ["--js-runtimes", f"node:{node_path}"]
             cmd.append(url)
-            try:
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=300, cwd=tmp)
-            except subprocess.TimeoutExpired:
-                raise ValueError("yt-dlp timed out")
-            if result.returncode != 0:
-                errors = [line for line in result.stderr.splitlines() if line.startswith("ERROR:")]
-                raise ValueError(errors[-1] if errors else f"yt-dlp exited {result.returncode}")
+            with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
+                process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=log, cwd=tmp,
+                                           start_new_session=True)
+                try:
+                    end = time.monotonic() + 300
+                    while process.poll() is None:
+                        if time.monotonic() > end:
+                            raise ValueError("yt-dlp timed out")
+                        if progress_cb:
+                            progress_cb(0, 1)  # raises if the user stopped the download
+                        time.sleep(0.5)
+                finally:
+                    if process.poll() is None:
+                        with contextlib.suppress(OSError):  # it ended just now
+                            os.killpg(process.pid, signal.SIGKILL)  # with its FFmpeg
+                    process.wait()
+                log.seek(0)
+                errors = [line.strip() for line in log if line.startswith("ERROR:")]
+            if process.returncode != 0:
+                raise ValueError(errors[-1] if errors else f"yt-dlp exited {process.returncode}")
             files = os.listdir(tmp)
             if len(files) != 1:
                 raise ValueError("yt-dlp finished but output file not found")
@@ -598,7 +616,7 @@ class YouTubeDownloader:
 
         errors = []
         try:
-            return self._run_ytdlp(f"https://music.youtube.com/watch?v={video_id}", output_base)
+            return self._run_ytdlp(f"https://music.youtube.com/watch?v={video_id}", output_base, progress_cb)
         except Exception as e:
             errors.append(f"yt-dlp: {e}")
 
@@ -612,7 +630,7 @@ class YouTubeDownloader:
     def download_external_url(self, media_url: str, output_dir: str,
                               filename: str = "", progress_cb=None) -> str:
         """Download audio from an arbitrary URL (e.g., SoundCloud) via yt-dlp."""
-        return self._run_ytdlp(media_url, self._output_base(output_dir, filename or "external.mp3"))
+        return self._run_ytdlp(media_url, self._output_base(output_dir, filename or "external.mp3"), progress_cb)
 
     @staticmethod
     def _free_path(base: str, ext: str) -> str:
@@ -640,7 +658,7 @@ class YouTubeDownloader:
         errors = []
         try:
             return self._run_ytdlp(f"ytsearch1:{track_name} {artist_name} audio",
-                                   self._output_base(output_dir, filename))
+                                   self._output_base(output_dir, filename), progress_cb)
         except Exception as e:
             errors.append(f"yt-dlp search: {e}")
 

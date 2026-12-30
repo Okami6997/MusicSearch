@@ -235,7 +235,7 @@ try:  # before requests loads, as app.py does it
     eventlet.monkey_patch()
 except Exception:
     pass
-import os, signal, socket, sys, tempfile, time, requests
+import os, signal, socket, sys, time, requests
 def blocked(*a, **k): raise OSError("network blocked")
 def send(self, request, **k): raise requests.ConnectionError("network blocked")
 socket.create_connection = socket.getaddrinfo = blocked
@@ -249,7 +249,7 @@ def download(self, task, *a):
         os.kill(os.getpid(), signal.SIGKILL)
     if first:
         time.sleep(60)
-    path = os.path.join(tempfile.mkdtemp(prefix=".download-", dir=self.output_dir), task.title + ".mp3")  # no conversion, so no FFmpeg
+    path = os.path.join(self._make_work_dir(self.output_dir), task.title + ".mp3")  # no conversion, so no FFmpeg
     open(path, "w").close()
     return path
 downloader.add_download = lambda *a: None

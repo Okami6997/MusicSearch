@@ -327,7 +327,7 @@ class TaskTests(OptionsTestCase):
         self.start("backend.resample.resample_inplace", side_effect=RuntimeError("no audio"))
         self.manager._ordered_sources = lambda *a: [("Qobuz", bad(b"noise"))]
         self.assertEqual(self.run_task(album="noise").status, DownloadStatus.FAILED)
-        self.assertEqual(os.listdir(os.path.join(self.tmp, "a", "noise")), [])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "a", "noise")))
 
     def test_a_move_between_file_systems_copies_the_file(self):
         self.source()
@@ -385,7 +385,7 @@ class TaskTests(OptionsTestCase):
         self.run_task()
         self.assertTrue(os.path.exists(song))
 
-    def test_stop_leaves_no_work_folder_and_no_file(self):
+    def test_stop_leaves_no_folder_and_no_file(self):
         def stop():
             for task in self.manager.tasks.values():
                 self.manager.cancel_task(task.id)
@@ -404,9 +404,39 @@ class TaskTests(OptionsTestCase):
                 else:
                     self.manager._embed = MagicMock()
                 self.assertEqual(self.run_task().status, DownloadStatus.CANCELLED)
-                self.assertEqual(self.files(), ["a", "a/b"])
+                self.assertEqual(self.files(), [])
                 if stage != "tags":
                     self.manager._embed.assert_not_called()
+
+    def test_a_stopped_download_keeps_the_other_albums_of_the_artist(self):
+        self.file(os.path.join(self.tmp, "a", "other", "song.flac"), b"x")
+        self.source(during=lambda: self.manager.cancel_all())
+        self.assertEqual(self.run_task().status, DownloadStatus.CANCELLED)
+        self.assertEqual(self.files(), ["a", "a/other", "a/other/song.flac"])
+
+    def test_an_empty_download_folder_stays(self):
+        # Names without a valid character give no folder, so the song goes directly into the download folder.
+        music, new = (os.path.join(self.tmp, *names) for names in (("mine", "music"), ("new",)))
+        for change in (False, True):
+            with self.subTest(change=change):
+                self.manager.output_dir = music
+                self.source(during=lambda: (change and setattr(self.manager, "output_dir", new), self.manager.cancel_all()))
+                self.assertEqual(self.run_task(artist="???", album="???").status, DownloadStatus.CANCELLED)
+                self.assertEqual(self.files(), ["mine", "mine/music"])
+
+    def test_the_start_removes_the_work_folders_of_a_killed_app(self):
+        own = self.manager._make_work_dir(os.path.join(self.tmp, "a", "b"))
+        keep = [own, os.path.join(own, ".download-abcd_123"),  # yt-dlp works in a folder inside
+                *(os.path.join(self.tmp, name) for name in (
+                    "a/b/.download-notes for me", "a/b/.download-complete", "a/b/.download-COMPLET1", "a/b/deep/.download-abcd_123", ".38 Special/c", "a/b/download-abcd_123"))]
+        old = [os.path.join(self.tmp, name) for name in (
+            "a/b/.download-abcd_123", "a/b/.download-0123ab-abcd_123", ".38 Special/c/.download-abcd_123",
+            "c/.download-abcd_123", ".download-abcd_123")]
+        for folder in keep + old:
+            self.file(os.path.join(folder, "x.flac"), b"x")
+        self.manager.remove_old_work_dirs()
+        self.assertEqual([p for p in keep + old if os.path.exists(os.path.join(p, "x.flac"))], keep)
+        self.assertEqual([p for p in old if os.path.exists(p)], [])
 
     def test_failed_conversion_keeps_the_file(self):
         self.start("backend.resample.convert_to_mp3", side_effect=RuntimeError("no ffmpeg"))
