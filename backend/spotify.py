@@ -7,6 +7,7 @@ import time
 
 import requests
 
+from .search import SpotifySearchClient, classify_search_error
 from .upstream_proxy_registry import provider_overrides
 
 
@@ -24,6 +25,7 @@ class SpotifyDownloader:
     )
 
     _cached_token = None
+    EMBED_LIMIT = 100  # songs that the embed page of a playlist shows at most
 
     def __init__(self):
         from .proxy_config import configure_session_proxy
@@ -35,6 +37,7 @@ class SpotifyDownloader:
         self.session_url = (overrides.get("spotify_session") or [""])[0]
         self.token_url = (overrides.get("spotify_token") or [""])[0]
         self.download_url = (overrides.get("spotify_download") or [""])[0]
+        self.notice = ""  # what the user must know about the last playlist
 
     # ── Token management ─────────────────────────────────────────
 
@@ -333,14 +336,25 @@ class SpotifyDownloader:
             return []
 
     def expand_playlist(self, spotify_url_or_id: str) -> list[dict]:
-        """Expand a Spotify playlist URL into individual track records via embed page."""
-        import re
+        """Expand a Spotify playlist URL into individual track records."""
         if "/playlist/" in str(spotify_url_or_id):
             m = re.search(r"/playlist/([a-zA-Z0-9]+)", str(spotify_url_or_id))
             playlist_id = m.group(1) if m else str(spotify_url_or_id)
         else:
             playlist_id = str(spotify_url_or_id)
 
+        self.notice = ""
+        try:
+            return SpotifySearchClient().playlist_tracks(playlist_id)
+        except Exception as e:
+            print(f"[Spotify] Could not read the full playlist: {classify_search_error(e)[1]}")
+        tracks = self._embed_playlist(playlist_id)
+        if len(tracks) >= self.EMBED_LIMIT:
+            self.notice = f"Spotify gave only the first {len(tracks)} songs. The playlist can be longer."
+        return tracks
+
+    def _embed_playlist(self, playlist_id: str) -> list[dict]:
+        """The first songs of a playlist from its embed page, without their albums."""
         try:
             resp = self.session.get(
                 f"https://open.spotify.com/embed/playlist/{playlist_id}",

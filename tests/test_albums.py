@@ -7,6 +7,7 @@ import requests
 from backend import tidal
 from backend.amazon import AmazonDownloader
 from backend.applemusic import AppleMusicDownloader
+from backend.search import SpotifySearchClient
 from backend.spotify import SpotifyDownloader
 from backend.youtube import YouTubeDownloader
 from helpers import TestCase, fake_response
@@ -292,6 +293,87 @@ class AmazonTests(PageTestCase):
             with self.subTest(call.__name__), self.assertRaises(requests.HTTPError):
                 call("B000000001")
         self.assertEqual(self.urls, ["https://music.amazon.com/embed/B000000001"] * 2)
+
+
+class SpotifyPlaylistTests(TestCase):
+    """The full playlist comes in parts. The embed page is the reserve and shows 100 songs at most."""
+
+    def setUp(self):
+        self.items = [self.item(f"t{i}") for i in range(5)]
+        self.status, self.queries, self.embed, self.most = 200, [], 0, 2
+        self.failures = 0
+        self.start("backend.spotify.provider_overrides", return_value={})
+        self.start("builtins.print")
+        self.start_object(SpotifySearchClient, "_fetch_client_token")
+        self.start_object(SpotifySearchClient, "PLAYLIST_PAGE", 2)
+        self.start_object(requests.Session, "send", self.answer)
+
+    def item(self, name, uri=None, **fields):
+        return {"itemV2": {"data": {"name": name, "uri": uri or f"spotify:track:{name}", **fields}}}
+
+    def answer(self, request, **kwargs):
+        if "/embed/" in request.url:
+            entity = {"trackList": [{"title": f"e{i}", "uri": f"spotify:track:e{i}"} for i in range(self.embed)]}
+            page = json.dumps({"props": {"pageProps": {"state": {"data": {"entity": entity}}}}})
+            return fake_response(f'<script id="__NEXT_DATA__" type="application/json">{page}</script>')
+        query = json.loads(request.body)["variables"]
+        self.queries.append((query["uri"], query["offset"]))
+        if self.failures:
+            self.failures -= 1
+            return fake_response("", 503)
+        items = self.items[query["offset"]:query["offset"] + min(query["limit"], self.most)]
+        return fake_response({"data": {"playlistV2": {"content": {"items": items, "totalCount": 5}}}}, self.status)
+
+    def expand(self):
+        self.spotify = SpotifyDownloader()
+        return self.spotify.expand_playlist("https://open.spotify.com/playlist/abc?si=x")
+
+    def test_all_parts_in_order(self):
+        self.assertEqual([t["title"] for t in self.expand()], ["t0", "t1", "t2", "t3", "t4"])
+        self.assertEqual(self.queries, [("spotify:playlist:abc", offset) for offset in (0, 2, 4)])
+        self.assertEqual(self.spotify.notice, "")
+
+    def test_smaller_parts_than_asked_for_lose_no_song(self):
+        self.most = 1
+        self.assertEqual([t["title"] for t in self.expand()], ["t0", "t1", "t2", "t3", "t4"])
+
+    def test_a_short_failure_is_tried_again(self):
+        self.failures = 1
+        self.assertEqual((len(self.expand()), self.spotify.notice), (5, ""))
+        self.assertEqual([offset for _, offset in self.queries], [0, 0, 2, 4])
+
+    def test_fields(self):
+        def people(*names):
+            return {"items": [{"profile": {"name": name}} for name in names]}
+
+        self.items = [
+            self.item("Song", artists=people("A", "B"), trackDuration={"totalMilliseconds": 61000}, trackNumber=7, discNumber=2,
+                      albumOfTrack={"name": "Album", "artists": people("A"), "date": {"isoString": "1977-02-04T00:00:00Z"},
+                                    "coverArt": {"sources": [{"height": 640, "url": "big"}, {"height": 64, "url": "small"}]}}),
+            self.item("Bare", artists=None, trackDuration=None, albumOfTrack=None),
+            self.item("Local", "spotify:local:SNSD::Local:205", artistName="SNSD", albumName="Gee",
+                      localTrackDuration={"totalMilliseconds": 205000}),
+            self.item("Episode", "spotify:episode:1"),
+            None,
+        ]
+        song, bare, local = self.expand()
+        self.assertEqual(song, {
+            "title": "Song", "artist": "A, B", "album": "Album", "album_artist": "A", "cover_url": "big",
+            "duration_ms": 61000, "track_number": 7, "total_tracks": 0, "disc_number": 2, "year": "1977", "isrc": "",
+            "url": "https://open.spotify.com/track/Song", "source": "spotify"})
+        self.assertEqual((bare["title"], bare["artist"], bare["album"], bare["cover_url"]), ("Bare", "", "", ""))
+        self.assertEqual((local["title"], local["artist"], local["album"], local["duration_ms"], local["url"]),
+                         ("Local", "SNSD", "Gee", 205000, ""))
+
+    def test_a_missing_part_uses_the_embed_page_and_says_what_can_be_missing(self):
+        cut = "Spotify gave only the first 100 songs. The playlist can be longer."
+        for name, status, items, embed, notice in (
+                ("refused", 412, self.items, 100, cut), ("part missing", 200, self.items[:4], 100, cut),
+                ("short playlist", 412, self.items, 30, ""), ("no playlist", 200, [], 0, "")):
+            with self.subTest(name):
+                self.status, self.items, self.embed = status, items, embed
+                self.assertEqual(len(self.expand()), embed)
+                self.assertEqual(self.spotify.notice, notice)
 
 
 class AlbumArtistTests(PageTestCase):

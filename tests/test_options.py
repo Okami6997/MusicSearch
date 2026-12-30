@@ -514,6 +514,17 @@ class RouteTests(OptionsTestCase):
                     self.assertEqual([t.options for t in self.manager.tasks.values()],
                                      [options or {}] * count)
 
+    def test_a_spotify_playlist_keeps_the_album_data_and_the_notice(self):
+        row = dict(TRACK, album_artist="Various Artists", disc_number=2, track_number=7)
+        with patch("backend.spotify.SpotifyDownloader") as spotify:
+            spotify.return_value.expand_playlist.return_value = [row]
+            spotify.return_value.notice = "cut"
+            answer = self.post("/api/download/playlist", {"url": "p", "source": "spotify"}).get_json()
+            shown = self.client.get("/api/resolve/playlist?url=https://open.spotify.com/playlist/abc").get_json()
+        [task] = self.manager.tasks.values()
+        self.assertEqual((task.album_artist, task.disc_number, task.track_number), ("Various Artists", 2, 7))
+        self.assertEqual((answer["notice"], shown["notice"], shown["count"]), ("cut", "cut", 1))
+
     def test_wrong_value(self):
         for path, body, _ in self.routes:
             with self.subTest(path, source=body.get("source")):

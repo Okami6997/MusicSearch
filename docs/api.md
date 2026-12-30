@@ -14,7 +14,7 @@ The web interface uses this API. It has no login and no version number, so it ca
 | GET | `/api/search/expand` | `kind`, `source`, `id` | Lists the tracks of an album (`kind=album`) or the albums of an artist (`kind=artist`). Sources for albums: `qobuz`, `itunes`, `spotify`, `amazon`, `youtube`, `deezer`, `tidal`. Sources for artists: `qobuz`, `itunes`. |
 | GET | `/api/resolve` | `url` | Gives the track data of a link, and links to the same track on other services. |
 | GET | `/api/resolve/album` | `url` | Lists the tracks of an album link. |
-| GET | `/api/resolve/playlist` | `url` | Lists the tracks of a playlist link. |
+| GET | `/api/resolve/playlist` | `url` | Lists the tracks of a playlist link. `notice` has a text if songs can be missing. |
 | GET | `/api/availability` | `url` | Shows which services have the track. |
 | GET | `/api/song-preview` | `title`, `artist`, optional `album`, `duration_ms`, `isrc`, `url` | Redirects (302) to a 30-second preview of the same recording. A search needs `duration_ms`. A Spotify track link in `url` needs no search. Status 404: no preview. Status 503: a service failed. Status 403: the request comes from another website. |
 | GET | `/api/lyrics` | `track`, `artist`, optional `album` | Gets the lyrics from LRCLIB. |
@@ -31,7 +31,7 @@ With the Socket.IO session ID in `sid`, the server also sends partial results. S
 | POST | `/api/download` | `url`, `isrc`, or `title` and `artist`. Optional: other track data, `source`, `options` | Adds one track to the queue. |
 | POST | `/api/download/batch` | `tracks`, optional `options` | Adds several tracks as one batch. |
 | POST | `/api/download/album` | `album_id`, `source`, optional `options` | Adds all tracks of an album. |
-| POST | `/api/download/playlist` | `url`, `source`, optional `options` | Adds all tracks of a playlist. |
+| POST | `/api/download/playlist` | `url`, `source`, optional `options` | Adds all tracks of a playlist. For Spotify, `notice` has a text if songs can be missing. |
 
 For `/api/download`, a `source` is the only download source that is used. Without it, the application selects the source. For the album and playlist routes, `source` is the catalog that contains the album or playlist:
 

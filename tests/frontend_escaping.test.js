@@ -228,6 +228,9 @@ test("link views and file lists escape every field", () => {
         c[render]("u", { tracks: [evilTrack], platform: EVIL }, {});
         clean(html("#resolve-results"), render);
     }
+    c.renderPlaylistResults("u", { tracks: [{}], notice: `Only 100 ${EVIL}` }, {});
+    clean(html("#resolve-results"), "playlist notice");
+    assert.match(html("#resolve-results"), /<p>Only 100 /);
 
     const keys = "isrc title artist album cover_url metadata_error tidal_url spotify_url amazon_url deezer_url youtube_url soundcloud_url apple_url";
     c.renderResolveResults("u", Object.fromEntries(keys.split(" ").map((k) => [k, EVIL])));
