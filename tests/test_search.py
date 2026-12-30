@@ -4,7 +4,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -130,6 +132,8 @@ class SearchTestCase(TestCase):
         self.start("backend.qobuz.provider_overrides", return_value={})
         self.start("yt_dlp.YoutubeDL", NoYoutubeDL)
         self.start_object(app_module.socketio, "emit", lambda name, data, **kw: self.events.append((name, data)))
+        # The loops of the app run beside the tests. With the fake sleep they would never pause and fill the memory.
+        self.start_object(app_module, "time", SimpleNamespace(**vars(time)))
         self.sleep = self.start("time.sleep")
         self.client = app_module.app.test_client()
 
