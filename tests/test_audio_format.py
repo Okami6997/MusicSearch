@@ -126,8 +126,12 @@ class OpusTagTests(FormatTestCase):
         # Two dots start an album title, not a hidden folder.
         os.makedirs(self.path("...And Justice for All"))
         write_opus(self.path("...And Justice for All/b.opus"))
-        self.assertEqual([f["name"] for f in list_audio_files(self.tmp)], ["a.opus", "b.opus"])
-        self.assertEqual([f["name"] for f in search_audio_files(self.tmp)], ["a.opus", "b.opus"])
+        # A dot can start the name of an artist. Trash and snapshot folders stay hidden.
+        for folder in (".38 Special", ".Trash-1000", ".@__thumb", ".SNAPSHOT"):
+            os.makedirs(self.path(folder))
+            write_opus(self.path(f"{folder}/{folder[1:3]}.opus"))
+        for found in (list_audio_files(self.tmp), search_audio_files(self.tmp)):
+            self.assertCountEqual([f["name"] for f in found], ["a.opus", "b.opus", "38.opus"])
         renamed = rename_files([self.file], "{artist} - {title}")[0]
         self.assertEqual((renamed["error"], os.path.basename(renamed["new_path"])), ("", "A - T.opus"))
         # A rename never replaces another file.

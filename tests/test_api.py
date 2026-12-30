@@ -168,11 +168,12 @@ class DownloadHistoryTests(ApiTestCase):
         os.remove(self.add("music", "gone.flac"))
         self.add("elsewhere", "b.flac")
         self.add("music2", "c.flac")
-        self.add("music", ".38 Special", "d.flac")
+        self.add("music", ".Trash-1000", "d.flac")
+        special = self.add("music", ".38 Special", "f.flac")
         dots = self.add("music", "...And Justice for All", "e.flac")
         app_module.history.add_download({"path": ""})
-        self.assertCountEqual([e["path"] for e in self.entries("?existing=1")], [kept, dots])
-        self.assertEqual(len(self.entries()), 7)
+        self.assertCountEqual([e["path"] for e in self.entries("?existing=1")], [kept, special, dots])
+        self.assertEqual(len(self.entries()), 8)
 
     def test_path_follows_rename_and_conversion(self):
         old = self.add("music", "a.flac")
