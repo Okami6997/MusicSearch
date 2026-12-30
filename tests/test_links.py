@@ -25,6 +25,168 @@ def row(title, artist="Daft Punk, Pharrell Williams", seconds=369, album="Random
 LUCKY = row("Get Lucky (feat. Pharrell Williams and Nile Rodgers)", url="")
 
 
+APPLE = "https://audio-ssl.itunes.apple.com/a.m4a"
+SPOT = "https://p.scdn.co/mp3-preview/abc"
+
+
+class PreviewTests(TestCase):
+    def setUp(self):
+        self.start("builtins.print")
+        self.block_network()
+        self.client = SongLinkClient()
+        self.apple = self.start_object(self.client.apple, "search_track", return_value=[])
+        self.search = self.start_object(SongLinkClient, "_search_spotify", return_value=[])
+        self.page = self.start_object(self.client.spotify, "fetch_track_metadata",
+                                      return_value={"title": "Get Lucky", "preview_url": SPOT})
+        self.track = {"title": "Get Lucky", "artist": "Daft Punk", "duration_ms": 369000}
+
+    def itunes(self, title="Get Lucky", ms=369000):
+        return [{"trackName": title, "artistName": "Daft Punk", "trackTimeMillis": ms,
+                 "trackViewUrl": "https://music.apple.com/x", "previewUrl": APPLE}]
+
+    def test_a_spotify_result_needs_no_search(self):
+        self.assertEqual(self.client.find_preview({**self.track, "url": SPOTIFY}), SPOT)
+        self.page.assert_called_once_with("spotify:track:69kOkLUCkxIZYexIgSG8rq")
+        self.apple.assert_not_called()
+        self.search.assert_not_called()
+
+    def test_apple_first_and_found_is_cached(self):
+        self.apple.return_value = self.itunes()
+        for _ in range(2):
+            self.assertEqual(self.client.find_preview(self.track), APPLE)
+        self.assertEqual(self.apple.call_count, 1)
+        self.search.assert_not_called()
+
+    def test_spotify_when_apple_has_none(self):
+        self.search.return_value = [row("Get Lucky", "Daft Punk", url=SPOTIFY)]
+        self.assertEqual(self.client.find_preview(self.track), SPOT)
+        self.assertEqual(self.apple.call_count, 1)
+
+    def test_another_recording_gives_nothing_and_that_is_cached(self):
+        self.apple.return_value = self.itunes("Get Lucky (Live)") + self.itunes(ms=250000)
+        self.search.return_value = [row("Get Lucky - Remix", "Daft Punk", url=SPOTIFY)]
+        for _ in range(2):
+            self.assertEqual(self.client.find_preview(self.track), "")
+        self.assertEqual((self.apple.call_count, self.search.call_count), (1, 1))
+        self.page.assert_not_called()
+
+    def test_readings_of_video_titles(self):
+        for title, artist, expected in (
+            ("Daft Punk - Get Lucky (Official Audio) ft. Pharrell Williams, Nile Rodgers", "Daft Punk",
+             "Get Lucky (feat. Pharrell Williams, Nile Rodgers)"),
+            ("FISHER - Losing It (Official Audio)", "FISHER", "Losing It"),
+            ("Arijit Singh - Tum Hi Ho (Full Song) | Official Video", "Arijit Singh", "Tum Hi Ho"),
+            ("Nirvana \u2013 Come As You Are (Official Live Video)", "Nirvana", "Come As You Are (live)"),
+            ("Song - Remastered 2011", "Channel", "Song - Remastered 2011"),
+            ("Artist - Title (Remix) [HD]", "Artist", "Title (Remix)"),
+            ("Tum Hi Ho (Lyrics) | Sad Reprise", "Channel", "Tum Hi Ho (Lyrics) | Sad Reprise"),
+            ("Get Lucky", "Channel", "Get Lucky"),
+            ("Nirvana (Unplugged) - Come As You Are", "Channel", "Nirvana (Unplugged) - Come As You Are"),
+        ):
+            with self.subTest(title):
+                reading = songlink._video_reading({"title": title, "artist": "Channel"})
+                self.assertEqual((reading["artist"], reading["title"]),
+                                 (artist if artist != "Channel" else "Channel", expected))
+
+    def test_a_video_title_is_searched_once_and_live_never_gets_the_studio_preview(self):
+        video = {"title": "Daft Punk - Get Lucky (Official Video)", "artist": "DaftPunkVEVO",
+                 "duration_ms": 369000}
+        self.apple.return_value = self.itunes()
+        self.assertEqual(self.client.find_preview(video), APPLE)
+        self.apple.assert_called_once_with("Get Lucky Daft Punk", limit=25)
+        featured = {**video, "title": "Daft Punk - Get Lucky (Official Audio) ft. Pharrell Williams, Nile Rodgers"}
+        self.apple.return_value = self.itunes("Get Lucky (feat. Pharrell Williams & Nile Rodgers)")
+        self.assertEqual(self.client.find_preview(featured), APPLE)
+        self.apple.return_value = self.itunes()
+        live = {**video, "title": "Daft Punk - Get Lucky (Official Live Video)"}
+        self.assertEqual(self.client.find_preview(live), "")
+
+    def test_a_part_after_a_bar_must_be_explained_by_the_found_row(self):
+        for title, found, artist, album, match in (
+            ("Doja Cat - Juicy | A COLORS SHOW", "Juicy", "Doja Cat", "Hot Pink", False),
+            ("Billie Eilish - idontwannabeyouanymore | A COLORS SHOW", "idontwannabeyouanymore", "Billie Eilish", "", False),
+            ("Billie Eilish - ocean eyes | Vevo DSCVR", "ocean eyes", "Billie Eilish", "", False),
+            ("Adele - Hello | Piano", "Hello", "Adele", "25", False),
+            ("Dua Lipa - Levitating | Flute", "Levitating", "Dua Lipa", "", False),
+            ("Dua Lipa - Levitating | Acapella", "Levitating", "Dua Lipa", "", False),
+            ("The Weeknd - Blinding Lights | Nightcore", "Blinding Lights", "The Weeknd", "", False),
+            ("The Weeknd - Blinding Lights | 8D Audio", "Blinding Lights", "The Weeknd", "", False),
+            ("Avicii - Levels | Extended Mix", "Levels", "Avicii", "", False),
+            ("Arijit Singh - Kesariya | Dance Mix", "Kesariya", "Arijit Singh", "", False),
+            ("Arijit Singh - Tum Hi Ho | लाइव", "Tum Hi Ho", "Arijit Singh", "", False),
+            ("LiSA - 紅蓮華 | 歌ってみた", "紅蓮華", "LiSA", "", False),
+            ("Black Sabbath | Paranoid", "Black Sabbath", "Black Sabbath", "Black Sabbath", False),
+            ("Arijit Singh - Tum Hi Ho (Full Song) | Aashiqui 2", "Tum Hi Ho", "Arijit Singh",
+             "Aashiqui 2 (Original Motion Picture Soundtrack)", True),
+            ("Arijit Singh - Tum Hi Ho | Arijit Singh | HD", "Tum Hi Ho", "Arijit Singh", "", True),
+            ("Queen - We Will Rock You", "We Will Rock You", "Queen", "Live at Wembley", False),
+        ):
+            with self.subTest(title):
+                self.apple.return_value = [{
+                    "trackName": found, "artistName": artist, "collectionName": album,
+                    "trackTimeMillis": 200000, "trackViewUrl": "u", "previewUrl": APPLE}]
+                video = {"title": title, "artist": "Channel", "duration_ms": 200000}
+                self.assertEqual(self.client.find_preview(video), APPLE if match else "")
+
+    def test_a_live_or_remix_album_is_not_the_album_of_the_plain_recording(self):
+        for album, found, match in (
+            ("News of the World", "Live at Wembley", False),
+            ("Nevermind", "In Concert", False),
+            ("Levels (Remixes)", "Levels", False),
+            ("Live at Wembley", "Live at Wembley", True),
+            ("25", "25 (Deluxe)", True),
+        ):
+            with self.subTest(album=album, found=found):
+                self.apple.return_value = [{**self.itunes()[0], "collectionName": found}]
+                self.assertEqual(self.client.find_preview({**self.track, "album": album}), APPLE if match else "")
+
+    def test_a_preview_never_pauses_the_spotify_search_of_downloads(self):
+        self.client.find_preview(self.track)
+        self.assertIs(self.search.call_args.kwargs["pause"], False)
+
+    def test_the_cache_key_has_the_length_and_the_cache_has_a_limit(self):
+        self.start("backend.songlink.PREVIEW_CACHE_SIZE", 2)
+        for ms in (1000, 2000, 2000, 3000, 1000):
+            self.client.find_preview({**self.track, "duration_ms": ms})
+        # 2000 was cached, and 1000 was removed as the oldest.
+        self.assertEqual(self.apple.call_count, 4)
+
+    def test_a_miss_and_a_failure_are_kept_for_a_shorter_time_than_a_hit(self):
+        clock = self.start("backend.songlink.time.monotonic", return_value=0)
+        for rows, seconds in ((self.itunes(), 3600), ([], 600), (requests.ConnectionError("x"), 20)):
+            with self.subTest(seconds):
+                self.client = SongLinkClient()
+                apple = self.start_object(self.client.apple, "search_track", side_effect=[rows, rows])
+                for now, calls in ((0, 1), (seconds - 1, 1), (seconds, 2)):
+                    clock.return_value = now
+                    try:
+                        self.client.find_preview(self.track)
+                    except requests.RequestException:
+                        self.assertEqual(seconds, 20)
+                    self.assertEqual(apple.call_count, calls)
+
+    def test_links_do_not_use_the_reading_of_a_video_title(self):
+        video = {"title": "Daft Punk - Get Lucky (Official Video)", "artist": "DaftPunkVEVO",
+                 "duration_ms": 369000}
+        self.apple.return_value = self.itunes()
+        self.assertEqual(self.client._searches("youtube", video, apple=True)["apple"](), {})
+
+    def test_only_a_whole_spotify_track_address_is_read(self):
+        for url in ("https://open.spotify.com/on.soundcloud.com/x", "http://open.spotify.com/track/" + "a" * 22,
+                    "https://open.spotify.com/track/" + "a" * 22 + "/on.soundcloud.com/x",
+                    "https://evil.test/?u=" + SPOTIFY):
+            with self.subTest(url):
+                self.assertEqual(songlink._spotify_track_id(url), "")
+        self.assertTrue(songlink._spotify_track_id(SPOTIFY + "?si=a-b_c"))
+
+    def test_a_failure_is_kept_for_a_short_time(self):
+        self.apple.side_effect = requests.ConnectionError("offline")
+        for _ in range(2):
+            with self.assertRaises(requests.RequestException):
+                self.client.find_preview(self.track)
+        self.assertEqual(self.apple.call_count, 1)
+
+
 class RuleTests(unittest.TestCase):
     def same(self, a, b):
         return songlink._same_track(a, {**b, "url": "u"})

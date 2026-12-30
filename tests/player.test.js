@@ -130,6 +130,6 @@ test("only one of the two players plays", () => {
     files("/m/a.flac");
     window.sfPlayFile("/m/a.flac");
     assert.ok(state.previewStops > 0);
-    preview.listeners.play();
+    preview.listeners.playing();
     assert.ok(music.paused);
 });

@@ -16,6 +16,7 @@ The web interface uses this API. It has no login and no version number, so it ca
 | GET | `/api/resolve/album` | `url` | Lists the tracks of an album link. |
 | GET | `/api/resolve/playlist` | `url` | Lists the tracks of a playlist link. |
 | GET | `/api/availability` | `url` | Shows which services have the track. |
+| GET | `/api/song-preview` | `title`, `artist`, optional `album`, `duration_ms`, `isrc`, `url` | Redirects (302) to a 30-second preview of the same recording. A search needs `duration_ms`. A Spotify track link in `url` needs no search. Status 404: no preview. Status 503: a service failed. Status 403: the request comes from another website. |
 | GET | `/api/lyrics` | `track`, `artist`, optional `album` | Gets the lyrics from LRCLIB. |
 | GET | `/api/musicbrainz` | `isrc` | Gets genre, label and year from MusicBrainz. |
 

@@ -8,6 +8,7 @@
 - **Apple Music:** there is no download, because the tracks have DRM protection. The public API gives metadata and 30-second previews only. The application downloads the same song from another source, often from YouTube Music.
 - **YouTube:** links to videos (also Shorts and live videos) and playlists open. Links to channels do not. A normal video keeps the title of the video, so the tags can contain words such as "Official Video". Links to YouTube Music give better tags.
 - **Monochrome and slsknet.org:** the application recognises these links, but it cannot download from them.
+- **Previews:** a result without its own preview gets the preview of the same song on Apple Music or Spotify. Some songs have none, and their preview button turns grey. The length must agree within 3 seconds, so many music videos have none. Amazon Music results have no length, so their preview buttons are always grey.
 
 The search page names a service when all its searches failed.
 

@@ -27,7 +27,7 @@ from datetime import datetime
 from threading import Lock, Thread
 from urllib.parse import urlsplit
 
-from flask import Flask, render_template, request, jsonify, send_file
+from flask import Flask, render_template, request, jsonify, redirect, send_file
 from flask_socketio import SocketIO, emit
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.wsgi import FileWrapper
@@ -36,6 +36,7 @@ import requests as http_requests
 
 from backend.songlink import SongLinkClient, is_music_url, parse_music_url
 from backend.lyrics import LyricsClient
+from backend.search import classify_search_error
 from backend.downloader import DownloadManager, check_options
 from backend.musicbrainz import MusicBrainzClient
 from backend.youtube import YouTubeDownloader
@@ -1105,6 +1106,29 @@ def availability():
         return jsonify(data)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/song-preview", methods=["GET"])
+def song_preview():
+    """Redirect to a 30-second preview of a song."""
+    # Another website must not use up the searches.
+    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return jsonify({"error": "Cross-origin request rejected"}), 403
+    limits = {"title": 300, "artist": 300, "album": 300, "isrc": 20, "url": 200, "duration_ms": 10}
+    track = {name: request.args.get(name, "").strip() for name in limits}
+    if any(len(track[name]) > limit for name, limit in limits.items()):
+        return jsonify({"error": "A parameter is too long"}), 400
+    track["duration_ms"] = request.args.get("duration_ms", 0, type=int)
+    try:
+        url = songlink_client.find_preview(track)
+    except Exception as e:
+        print(f"[Preview] failed: {classify_search_error(e)[1]}")
+        return jsonify({"error": "Preview is not available now. Try again later."}), 503
+    if not url:
+        return jsonify({"error": "No preview found for this song."}), 404
+    response = redirect(url, 302)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/api/lyrics", methods=["GET"])

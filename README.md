@@ -30,7 +30,7 @@ The web interface uses the name SongsFetch.
 - One field for titles, artists, ISRC codes and links
 - Parallel search on all available services, with results as they arrive
 - Filters for services and result types, and separate fields for track, artist and album
-- 30-second previews for results from Apple Music and Deezer
+- 30-second previews for search results, where Apple Music, Spotify or the result itself has one (not for Amazon Music results)
 
 **Download**
 

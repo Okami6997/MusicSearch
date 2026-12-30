@@ -376,7 +376,7 @@
 
     function _trackButtons(t) {
         const args = `'${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}'`;
-        return `${previewBtn(t.preview_url, t.title)}
+        return `${previewBtn(t)}
                 <button type="button" class="btn-dl" onclick="window.sfDownload(${args})">Download</button>
                 ${_optionsBtn(t.title, `window.sfDownload(${args},'',options)`)}`;
     }
@@ -696,6 +696,7 @@
         </fieldset>
         ${missing.length ? `<p class="hint">Not found on ${missing.join(", ")}</p>` : ""}
         <div class="link-actions">
+            ${previewBtn({ title, artist, album, isrc, duration_ms: data.duration_ms, url: parsed.platform === "spotify" ? data.spotify_url : "" })}
             <button type="button" class="btn-primary" onclick="window.sfDownloadResolvedTrack()">Download</button>
             ${_optionsBtn(title || "Track", "window.sfDownloadResolvedTrack(options)", "window._selectedPlatform||''")}
         </div>`;
@@ -2191,7 +2192,8 @@
     music.addEventListener("ended", () => { _showState(); nextTrack(); });
     music.addEventListener("error", _musicFailed);
     for (const type of ["timeupdate", "durationchange", "emptied"]) music.addEventListener(type, _showTime);
-    $("#preview-player").addEventListener("play", () => music.pause());
+    // Not at "play": the music goes on when no preview is found.
+    $("#preview-player").addEventListener("playing", () => music.pause());
     $("#player-play").addEventListener("click", togglePlay);
     $("#player-previous").addEventListener("click", previousTrack);
     $("#player-next").addEventListener("click", nextTrack);
@@ -2234,6 +2236,16 @@
     const PREVIEW_SPINNER_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="20" stroke-dashoffset="10"><animateTransform attributeName="transform" type="rotate" from="0 12 12" to="360 12 12" dur="1s" repeatCount="indefinite"/></circle></svg>';
 
     let _preview = null;
+    const _noPreview = new Set();  // addresses that answered 404
+
+    // Not `disabled`: the button keeps the focus.
+    function _greyPreview(btn) {
+        const name = (btn.getAttribute("aria-label") || "").replace(/^Preview/, "No preview for");
+        btn.setAttribute("aria-label", name);
+        btn.setAttribute("title", name);
+        btn.setAttribute("aria-disabled", "true");
+    }
+
     function _endPreview() {
         const { btn } = _preview;
         _preview = null;
@@ -2250,6 +2262,7 @@
     window.sfTogglePreview = function (url, btn) {
         const player = document.getElementById("preview-player");
         if (!url || !player) return;
+        if (_noPreview.has(url)) return _greyPreview(btn);
 
         const previous = _preview?.btn;
         _stopPreview();
@@ -2263,7 +2276,7 @@
             return true;
         };
         const fail = () => {
-            if (end()) toast("Preview unavailable — try again later", "error");
+            if (end()) _previewFailed(url, btn);
         };
 
         btn.classList.add("loading");
@@ -2281,9 +2294,40 @@
         }).catch((err) => (err.name === "AbortError" ? end() : fail()));
     };
 
-    function previewBtn(previewUrl, title) {
-        if (!previewUrl) return "";
-        return `<button class="btn-preview" onclick="window.sfTogglePreview('${escJs(previewUrl)}', this)" title="Preview" aria-label="Preview${title ? ` ${esc(title)}` : ""}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`;
+    // The audio element gives no status, so our own route is asked again.
+    async function _previewFailed(url, btn) {
+        let status;
+        if (url.startsWith("/api/song-preview?")) {
+            try { status = (await fetch(url, { redirect: "manual" })).status; } catch (e) { /* offline */ }
+        }
+        // 400: a title or name is too long to search.
+        const none = status === 404 || status === 400;
+        if (none) {
+            _noPreview.add(url);
+            _greyPreview(btn);
+        }
+        if (none) toast("No preview found for this song.", "info");
+        else toast("Preview is not available now. Try again later.", "error");
+    }
+
+    // The row's own preview, else our route, which finds the same recording.
+    function _previewUrl(t) {
+        if (t.preview_url) return t.preview_url;
+        const duration = jsNum(t.duration_ms);
+        const spotify = /^https:\/\/open\.spotify\.com\/(intl-[\w-]+\/)?track\//.test(t.url || "") ? t.url : "";
+        // Without a length no search can match. A Spotify track needs no search.
+        if (!spotify && !(t.title && t.artist && duration > 0)) return "";
+        const fields = { title: t.title, artist: t.artist, album: t.album, duration_ms: duration || "", isrc: t.isrc, url: spotify };
+        return `/api/song-preview?${new URLSearchParams(Object.entries(fields).filter(([, value]) => value))}`;
+    }
+
+    // `play` stays in the click: an iPhone blocks sound after a request.
+    function previewBtn(t) {
+        const url = _previewUrl(t);
+        const none = !url || _noPreview.has(url);
+        const name = `${none ? "No preview for" : "Preview"}${t.title ? ` ${esc(t.title)}` : ""}`;
+        const state = none ? ' aria-disabled="true"' : ` onclick="window.sfTogglePreview('${escJs(url)}', this)"`;
+        return `<button type="button" class="btn-preview"${state} title="${none ? name : "Preview"}" aria-label="${name}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg></button>`;
     }
 
     function _watchSentinel(sentinelId, callback) {
