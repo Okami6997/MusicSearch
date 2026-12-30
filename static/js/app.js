@@ -354,7 +354,7 @@
 
     // ── Individual row renderers ────────────────────────────────────────
 
-    const NO_COVER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 48 48' fill='none' stroke='%23978c83' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V5l12-2v13'/%3E%3Ccircle cx='6' cy='18' r='3'/%3E%3Ccircle cx='18' cy='16' r='3'/%3E%3C/svg%3E";
+    const NO_COVER = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-12 -12 48 48' fill='none' stroke='%23b09a77' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V5l12-2v13'/%3E%3Ccircle cx='6' cy='18' r='3'/%3E%3Ccircle cx='18' cy='16' r='3'/%3E%3C/svg%3E";
     // "error" does not bubble, so listen in the capture phase.
     document.addEventListener("error", (e) => {
         if (e.target.matches?.("img.track-cover, img.detail-modal-cover") && e.target.getAttribute("src") !== NO_COVER) e.target.src = NO_COVER;
@@ -1484,7 +1484,7 @@
                 }
                 return `<div class="track-row">
                     <img class="track-cover" src="${esc(h.cover_url || '')}" alt=""
-                         onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2248%22 height=%2248%22><rect fill=%22%23262626%22 width=%2248%22 height=%2248%22/></svg>'">
+                         onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2248%22 height=%2248%22><rect fill=%22%23291c15%22 width=%2248%22 height=%2248%22/></svg>'">
                     <div class="track-info">
                         <div class="track-title">${esc(h.title || h.url || "Unknown")}</div>
                         <div class="track-artist">${esc(h.artist)}</div>
@@ -1523,7 +1523,7 @@
             const label = `Show ${name}${artist ? ` by ${artist}` : ""} in the Library`;
             return `<div class="recent-item">
                 <button type="button" class="recent-open" aria-label="${esc(label)}" onclick="window.sfShowInLibrary('${escJs(various ? "" : main)}','${escJs(album)}','${escJs(title)}')">
-                    ${coverImg(cover)}
+                    <span class="sleeve">${coverImg(cover)}</span>
                     <span class="recent-name">${esc(name)}</span>
                     <span class="recent-artist">${esc(artist)}</span>
                 </button>
@@ -1539,6 +1539,26 @@
             if (Array.isArray(data)) downloads = data;
         } catch (e) { /* the hint shows */ }
         renderRecent(downloads);
+    }
+
+    // The record sleeves follow the mouse.
+    const canTilt = window.matchMedia?.("(hover: hover) and (prefers-reduced-motion: no-preference)");
+    if (canTilt) {
+        const list = $("#recent-list");
+        list.addEventListener("pointermove", (e) => {
+            if (!canTilt.matches) return;
+            const item = e.target.closest(".recent-item");
+            const sleeve = item?.querySelector(".sleeve");
+            if (!sleeve) return;
+            const box = item.getBoundingClientRect();
+            sleeve.style.setProperty("--ry", `${((e.clientX - box.left) / box.width - .5) * 26}deg`);
+            sleeve.style.setProperty("--rx", `${(.5 - (e.clientY - box.top) / box.width) * 18}deg`);
+        });
+        list.addEventListener("pointerout", (e) => {
+            const item = e.target.closest(".recent-item");
+            if (!item || item.contains(e.relatedTarget)) return;
+            for (const name of ["--rx", "--ry"]) item.querySelector(".sleeve").style.removeProperty(name);
+        });
     }
 
     const openLibrary = () => {
@@ -1661,7 +1681,7 @@
         return `
             <div class="queue-item status-${esc(t.status)}" data-id="${esc(t.id)}">
                 <img class="queue-cover" src="${esc(t.cover_url || '')}" alt=""
-                     onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2240%22 height=%2240%22><rect fill=%22%23262626%22 width=%2240%22 height=%2240%22/></svg>'">
+                     onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2240%22 height=%2240%22><rect fill=%22%23291c15%22 width=%2240%22 height=%2240%22/></svg>'">
                 <div class="queue-info">
                     <div class="queue-title" title="${title}">${title}</div>
                     <div class="queue-status">${esc(statusText(t))}</div>
@@ -2114,6 +2134,7 @@
         $("#player-play").setAttribute("aria-label", playing ? "Pause" : "Play");
         $("#player-play").title = playing ? "Pause" : "Play";
         $("#player-play-icon").innerHTML = playing ? PAUSE_PATH : PLAY_PATH;
+        $("#player").classList.toggle("playing-now", playing);
         if (navigator.mediaSession) navigator.mediaSession.playbackState = !_playlist.length ? "none" : playing ? "playing" : "paused";
     }
 
@@ -2139,6 +2160,7 @@
     function _showPosition(now, length) {
         $("#player-seek").setAttribute("aria-valuetext", `${_timeText(now)} of ${_timeText(length)}`);
         $("#player-time").textContent = _timeText(now);
+        $("#player-seek").style.setProperty("--pos", `${length ? (100 * now) / length : 0}%`);
     }
 
     // The lock screen of a phone.

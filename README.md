@@ -13,6 +13,7 @@ The web interface uses the name SongsFetch.
 ## Contents
 
 - [Features](#features)
+- [Screenshots](#screenshots)
 - [Supported services](#supported-services)
 - [Installation](#installation)
 - [Configuration](#configuration)
@@ -53,6 +54,12 @@ The web interface uses the name SongsFetch.
 - Batch rename with patterns, which also updates the tags
 - Analysis of codec, sample rate, bit depth and channels
 - Conversion of sample rate and bit depth, immediately or at a scheduled time
+
+## Screenshots
+
+![Library with a list of downloaded tracks and the music player](docs/images/library.webp)
+
+<img src="docs/images/phone.webp" width="600" alt="The start page and the Library on a phone, each with the music player and the bottom navigation">
 
 ## Supported services
 

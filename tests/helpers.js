@@ -41,7 +41,7 @@ function fakeElement(...initialClasses) {
     const classes = new Set(initialClasses);
     return {
         innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
-        style: {}, dataset: {}, listeners: {},
+        style: { setProperty() {} }, dataset: {}, listeners: {},
         classList: {
             add: (...names) => names.forEach((c) => classes.add(c)),
             remove: (...names) => names.forEach((c) => classes.delete(c)),
