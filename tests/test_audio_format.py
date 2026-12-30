@@ -13,7 +13,7 @@ from backend.downloader import DownloadStatus, DownloadTask
 from backend.filemanager import delete_files, list_audio_files, read_audio_metadata, rename_files, search_audio_files
 from backend.metadata import Metadata, embed_metadata
 from backend.youtube import YouTubeDownloader
-from helpers import TestCase, write_file, write_opus
+from helpers import TestCase, write_file, write_opus, write_work_file
 
 
 class FormatTestCase(TestCase):
@@ -126,8 +126,12 @@ class OpusTagTests(FormatTestCase):
         # Two dots start an album title, not a hidden folder.
         os.makedirs(self.path("...And Justice for All"))
         write_opus(self.path("...And Justice for All/b.opus"))
-        self.assertEqual([f["name"] for f in list_audio_files(self.tmp)], ["a.opus", "b.opus"])
-        self.assertEqual([f["name"] for f in search_audio_files(self.tmp)], ["a.opus", "b.opus"])
+        # A dot can start the name of an artist. Trash and snapshot folders stay hidden.
+        for folder in (".38 Special", ".Trash-1000", ".@__thumb", ".SNAPSHOT"):
+            os.makedirs(self.path(folder))
+            write_opus(self.path(f"{folder}/{folder[1:3]}.opus"))
+        for found in (list_audio_files(self.tmp), search_audio_files(self.tmp)):
+            self.assertCountEqual([f["name"] for f in found], ["a.opus", "b.opus", "38.opus"])
         renamed = rename_files([self.file], "{artist} - {title}")[0]
         self.assertEqual((renamed["error"], os.path.basename(renamed["new_path"])), ("", "A - T.opus"))
         # A rename never replaces another file.
@@ -143,11 +147,12 @@ class DownloadFormatTests(FormatTestCase):
         resample = self.start("backend.resample.resample_inplace", side_effect=lambda path: path)
         manager._embed = lambda *a: None
         for name in ("a.opus", "a.m4a", "a.mp3", "a.flac"):
-            manager._download = lambda *a: self.path(name)
+            path = write_work_file(self.tmp, name)
+            manager._download = lambda *a: path
             task = DownloadTask(id=name, title="t", artist="a")
             manager._process(task)
             self.assertEqual(task.status, DownloadStatus.COMPLETED)
-        resample.assert_called_once_with(self.path("a.flac"))
+        resample.assert_called_once_with(path)
         self.assertEqual([c.args[0]["format"] for c in self.history.call_args_list], ["OPUS", "M4A", "MP3", "FLAC"])
 
     def test_resampled_opus_keeps_its_tags(self):

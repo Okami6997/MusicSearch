@@ -30,9 +30,17 @@ def playable_path(path: str, root: str) -> str | None:
     return None
 
 
+# Folders of a system or a sync tool, in lower case. Other names can start with a dot, such as ".38 Special".
+SYSTEM_DIRS = frozenset(
+    ".trash .trashes .recycle .recycle.bin .spotlight-v100 .fseventsd .temporaryitems "
+    ".documentrevisions-v100 .appledouble .@__thumb .snapshot .snapshots .zfs .git .cache "
+    ".stfolder .stversions .sync .dropbox.cache".split())
+
+
 def is_hidden_dir(name: str) -> bool:
-    # Two dots start a title, such as "...And Justice for All".
-    return name.startswith(".") and not name.startswith("..")
+    """A temporary folder of a download or a known system folder."""
+    name = name.lower()
+    return name.startswith((".download-", ".trash-")) or name in SYSTEM_DIRS
 
 
 def list_directory(dir_path: str) -> list[dict]:

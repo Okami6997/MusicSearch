@@ -38,7 +38,7 @@ For `/api/download`, a `source` is the only download source that is used. Withou
 - Album: `qobuz` (default), `itunes`, `spotify`, `amazon`, `youtube`, `deezer`, `tidal`
 - Playlist: `apple_music` (default), `spotify`, `youtube`
 
-The track data are `title`, `artist`, `album`, `cover_url`, `duration_ms`, `track_number`, `total_tracks`, `disc_number`, `total_discs` and `year`.
+The track data are `title`, `artist`, `album`, `album_artist`, `cover_url`, `duration_ms`, `track_number`, `total_tracks`, `disc_number`, `total_discs` and `year`. `album_artist` names the artist folder and the ALBUMARTIST tag. Without it, `artist` is used.
 
 ### Options
 
@@ -54,7 +54,7 @@ All fields of `options` are optional.
 | `cover` | `true`, `false` | `true` |
 | `details` | `true`, `false` (genre, label and year from MusicBrainz) | `true` |
 
-A wrong name or value gives status 400. If a conversion to MP3 fails, the application keeps the original file, and the `error` field of the task contains the reason.
+A wrong name or value gives status 400. A completed task can have a text in its `error` field. If a conversion to MP3 or to Hi-Res fails, the application keeps the original file, and `error` contains the reason. If the song is already in your library, `error` is `Already in your library`.
 
 ```bash
 curl -X POST http://localhost:3000/api/download \

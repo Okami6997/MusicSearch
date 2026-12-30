@@ -1,14 +1,18 @@
+import errno
 import os
 import shutil
 import subprocess
+import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
+from mutagen import File as MutagenFile
 from mutagen.mp3 import MP3
 
 import app  # noqa: F401  (first: eventlet must patch before requests loads)
 from backend.downloader import DownloadStatus, DownloadTask
-from helpers import TestCase, write_file
+from backend.metadata import Metadata, embed_metadata
+from helpers import TestCase, run_in_threads, write_file, write_flac, write_work_file
 
 TRACK = {"url": "u", "isrc": "i", "title": "Get Lucky", "artist": "Daft Punk", "album": "RAM",
          "cover_url": "c", "duration_ms": 1, "track_number": 1, "total_tracks": 1,
@@ -40,7 +44,7 @@ class DefaultTests(OptionsTestCase):
         lyrics.fetch.return_value = {"found": False}
         cover = self.start("backend.downloader.download_cover")
         self.start("backend.downloader.embed_metadata")
-        path = self.file("a.flac")
+        path = write_work_file(self.tmp, "a.flac")
         self.manager._download = lambda *a: path
         task_id = self.manager.add_track(isrc="i", title="t", artist="a", cover_url="c")
         task = self.manager.tasks[task_id]
@@ -116,9 +120,13 @@ class TaskTests(OptionsTestCase):
                 meta = embed.call_args.args[1]
                 self.assertEqual((bool(meta.lyrics), cover.called, bool(meta.genre)),
                                  (name != "lyrics", name != "cover", name != "details"))
+        for kwargs, album_artist in (({}, "a"), ({"album_artist": "V"}, "V")):
+            self.manager._embed("a.flac", self.add({}, **kwargs), "i")
+            meta = embed.call_args.args[1]
+            self.assertEqual((meta.artist, meta.album_artist), ("a", album_artist))
 
     def process(self, options, name="a.flac"):
-        path = self.file(name)
+        path = write_work_file(self.tmp, name)
         self.manager._download = lambda *a: path
         self.manager._embed = MagicMock()
         task = self.add(options)
@@ -140,12 +148,16 @@ class TaskTests(OptionsTestCase):
 
     def test_mp3(self):
         resample = self.start("backend.resample.resample_inplace")
-        target = os.path.join(self.tmp, "a.mp3")
-        convert = self.start("backend.resample.convert_to_mp3", return_value=target)
+        def to_mp3(path):
+            os.replace(path, path[:-5] + ".mp3")
+            return path[:-5] + ".mp3"
+
+        convert = self.start("backend.resample.convert_to_mp3", side_effect=to_mp3)
+        target = os.path.join(self.tmp, "a", "Unknown Album", "t.mp3")
         task = self.process({"format": "mp3", "resample": True})
         resample.assert_not_called()
         self.assertEqual((task.output_path, task.error), (target, ""))
-        self.assertEqual(self.manager._embed.call_args.args[0], target)
+        self.assertTrue(self.manager._embed.call_args.args[0].endswith("a.mp3"))
         entry = self.history.call_args.args[0]
         self.assertEqual((entry["format"], entry["quality"]), ("MP3", "320 kbps"))
         convert.reset_mock()
@@ -184,7 +196,7 @@ class TaskTests(OptionsTestCase):
 
         for case, fake, status, added in (
                 ("success", convert, DownloadStatus.COMPLETED, ["t.mp3"]),
-                ("failure", fail, DownloadStatus.COMPLETED, ["t (1).flac"]),
+                ("failure", fail, DownloadStatus.COMPLETED, []),  # the FLAC is there already
                 ("cancel", stop, DownloadStatus.CANCELLED, [])):
             with self.subTest(case), patch("backend.resample.convert_to_mp3", side_effect=fake):
                 task = self.add({"format": "mp3"})
@@ -199,25 +211,181 @@ class TaskTests(OptionsTestCase):
                     os.remove(os.path.join(album, name))
 
         with self.subTest("no title"):
-            work_dir = os.path.join(album, ".download-x")
-            os.makedirs(work_dir)
-            path = self.manager._leave_work_dir(source(work_dir, "t.flac", None), DownloadTask())
-            self.assertEqual(os.path.basename(path), "t (1).flac")
+            album = os.path.join(self.tmp, "Unknown Artist", "Unknown Album")
+            self.file(os.path.join(album, "track.flac"), b"old")
+            os.makedirs(os.path.join(album, ".download-x"))
+            path = self.manager._move_into_library(
+                source(os.path.join(album, ".download-x"), "track.flac", None), DownloadTask())
+            self.assertEqual(os.path.basename(path), "track (1).flac")
 
-    def test_cancel_after_the_192_khz_conversion_keeps_the_file(self):
-        path = self.file("a.flac")
-        self.manager._download = lambda *a: path
-        task = self.add({"resample": True})
+    def source(self, seconds=200, during=lambda: None):
+        """One fake source that writes a FLAC file. Returns the list of its calls."""
+        self.manager._embed = MagicMock()
+        self.manager.auto_resample = False
+        # The length comes from ffprobe, which not every machine has.
+        self.start("backend.analysis.get_audio_duration", side_effect=lambda p: MutagenFile(p).info.length)
+        calls = []
+
+        def fn(directory, name, progress_cb):
+            calls.append(directory)
+            path = write_flac(os.path.join(directory, name), seconds)
+            during()
+            return path
+
+        self.manager._ordered_sources = lambda *a: [("Tidal", fn)]
+        return calls
+
+    def run_task(self, **kwargs):
+        task_id = self.manager.add_track(**{"title": "Intro", "artist": "a", "album": "b", "duration_ms": 200000, **kwargs})
+        task = self.manager.tasks[task_id]
         task.status = DownloadStatus.RESOLVING
-
-        def stop(file):
-            self.manager.cancel_task(task.id)
-            return file
-
-        self.start("backend.resample.resample_inplace", side_effect=stop)
         self.manager._process(task)
-        self.assertEqual(task.status, DownloadStatus.CANCELLED)
-        self.assertTrue(os.path.exists(path))
+        return task
+
+    def files(self):
+        return sorted(os.path.relpath(os.path.join(root, name), self.tmp)
+                      for root, dirs, files in os.walk(self.tmp) for name in dirs + files)
+
+    def test_a_refused_clip_leaves_the_file_of_the_library(self):
+        old = os.path.join(self.tmp, "a", "b", "Intro.flac")
+        # The file comes after the first check, or there is no download.
+        self.source(seconds=30, during=lambda: write_file(old, b"the file of the user"))
+        task = self.run_task()
+        self.assertEqual(task.status, DownloadStatus.FAILED)
+        self.assertIn("preview", task.error)
+        with open(old, "rb") as f:
+            self.assertEqual(f.read(), b"the file of the user")
+        self.assertEqual(self.files(), ["a", "a/b", "a/b/Intro.flac"])
+
+    def test_a_song_of_the_library_is_not_downloaded_again(self):
+        calls = self.source()
+        first = self.run_task(disc_number=1)
+        self.history.reset_mock()
+        for kwargs in ({}, {"disc_number": 1}, {"duration_ms": 0}, {"duration_ms": 210000}, {"title": "INTRO"}):
+            again = self.run_task(**kwargs)
+            self.assertEqual((again.status, again.error, again.source, again.output_path),
+                             (DownloadStatus.COMPLETED, "Already in your library", "", first.output_path))
+        # The same name with each accent as a character of its own.
+        self.file(os.path.join("a", "b", "De\u0301ja\u0300 Vu.flac"))
+        self.assertEqual(self.run_task(title="D\u00e9j\u00e0 Vu").error, "Already in your library")
+        self.assertEqual(len(calls), 1)
+        self.history.assert_not_called()
+
+    def test_a_skipped_track_of_a_batch_sends_its_status(self):
+        self.source()
+        self.run_task()
+        seen = []
+        self.manager.on_progress = lambda task: seen.append((task["status"], task["error"]))
+        self.run_task(batch_id="b")
+        self.assertIn((DownloadStatus.EMBEDDING, "Already in your library"), seen)
+
+    def test_a_failed_hi_res_conversion_keeps_the_file(self):
+        calls = self.source()
+        self.manager.auto_resample = True
+        self.start("backend.resample.resample_inplace", side_effect=RuntimeError("no ffmpeg"))
+        task = self.run_task()
+        self.assertEqual((task.status, task.error),
+                         (DownloadStatus.COMPLETED, "Hi-Res conversion failed, kept the original file: no ffmpeg"))
+        self.assertEqual(self.files(), ["a", "a/b", "a/b/Intro.flac"])
+        self.assertEqual(self.run_task().error, "Already in your library")
+        self.assertEqual(len(calls), 1)
+
+    def test_a_file_that_is_not_audio_never_gets_into_the_library(self):
+        self.source()
+        self.manager.validate_duration = False  # it accepts a file that ffprobe cannot read
+        [(_, good)] = self.manager._ordered_sources()
+
+        def bad(data):
+            return lambda directory, name, cb: write_file(os.path.join(directory, name), data)
+
+        for page in (b"\n<!DOCTYPE html><html>", b'{"error": 1}', b""):
+            self.manager._ordered_sources = lambda *a: [("Qobuz", bad(page)), ("Tidal", good)]
+            task = self.run_task(album=f"b{len(page)}")
+            self.assertEqual((task.status, task.source), (DownloadStatus.COMPLETED, "Tidal"))
+        self.manager.auto_resample = True
+        self.start("backend.resample.resample_inplace", side_effect=RuntimeError("no audio"))
+        self.manager._ordered_sources = lambda *a: [("Qobuz", bad(b"noise"))]
+        self.assertEqual(self.run_task(album="noise").status, DownloadStatus.FAILED)
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "a", "noise")), [])
+
+    def test_a_move_between_file_systems_copies_the_file(self):
+        self.source()
+        real, moves = os.replace, []
+
+        def replace(source, target):
+            moves.append((source, target))
+            if len(moves) == 1:
+                raise OSError(errno.EXDEV, "cross-device")
+            real(source, target)
+
+        self.start_object(os, "replace", side_effect=replace)
+        self.assertEqual(self.run_task().status, DownloadStatus.COMPLETED)
+        self.assertEqual(self.files(), ["a", "a/b", "a/b/Intro.flac"])
+        # The copy is renamed from a work folder inside the album folder.
+        folder = os.path.dirname(moves[1][0])
+        self.assertEqual(os.path.dirname(folder), os.path.join(self.tmp, "a", "b"))
+        self.assertTrue(os.path.basename(folder).startswith(".download-"))
+
+    def test_the_same_name_on_two_discs_gives_two_files(self):
+        calls = self.source()
+        self.manager._embed = lambda path, task, isrc: embed_metadata(
+            path, Metadata(disc_number=task.disc_number))
+        for _ in range(2):
+            paths = [os.path.basename(self.run_task(disc_number=disc).output_path) for disc in (1, 2)]
+            self.assertEqual(paths, ["Intro.flac", "Intro (Disc 2).flac"])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.files(), ["a", "a/b", "a/b/Intro (Disc 2).flac", "a/b/Intro.flac"])
+
+    def test_no_second_copy_beside_an_album_that_is_split(self):
+        calls = self.source()
+        old = self.run_task(artist="a, Guest").output_path
+        again = self.run_task(artist="a, Guest", album_artist="a")
+        self.assertEqual((again.error, again.output_path), ("Already in your library", old))
+        self.assertEqual(len(calls), 1)
+
+    def test_a_name_of_two_dots_stays_in_the_music_folder(self):
+        for artist, expected in (("..", "_"), (" . ", "_"), ("...", "..."), (".38 Special", ".38 Special")):
+            folder, _ = self.manager._target(DownloadTask(title="t", album_artist=artist, album="b"))
+            self.assertEqual(folder, os.path.join(self.manager.output_dir, expected, "b"))
+
+    def test_the_same_song_two_times_at_once_gives_one_file(self):
+        both = threading.Barrier(2, timeout=5)  # both passed the first check
+        self.source(during=both.wait)
+        tasks = []
+        run_in_threads(*[lambda: tasks.append(self.run_task())] * 2)
+        self.assertEqual(sorted(t.error for t in tasks), ["", "Already in your library"])
+        self.assertEqual({t.output_path for t in tasks}, {os.path.join(self.tmp, "a", "b", "Intro.flac")})
+        self.assertEqual(self.files(), ["a", "a/b", "a/b/Intro.flac"])
+        self.assertEqual(self.history.call_count, 1)
+
+    def test_only_a_work_folder_is_removed(self):
+        song, new = self.file("album/song.flac"), self.file("album/new.flac")
+        self.manager._download = lambda *a: new
+        self.run_task()
+        self.assertTrue(os.path.exists(song))
+
+    def test_stop_leaves_no_work_folder_and_no_file(self):
+        def stop():
+            for task in self.manager.tasks.values():
+                self.manager.cancel_task(task.id)
+
+        def stop_and_fail(path):
+            stop()
+            raise RuntimeError("no ffmpeg")
+
+        self.start("backend.resample.resample_inplace", side_effect=stop_and_fail)
+        for stage in ("source", "resample", "tags"):
+            with self.subTest(stage):
+                self.source(during=stop if stage == "source" else lambda: None)
+                self.manager.auto_resample = stage == "resample"
+                if stage == "tags":
+                    self.manager._embed = lambda *a: stop()
+                else:
+                    self.manager._embed = MagicMock()
+                self.assertEqual(self.run_task().status, DownloadStatus.CANCELLED)
+                self.assertEqual(self.files(), ["a", "a/b"])
+                if stage != "tags":
+                    self.manager._embed.assert_not_called()
 
     def test_failed_conversion_keeps_the_file(self):
         self.start("backend.resample.convert_to_mp3", side_effect=RuntimeError("no ffmpeg"))

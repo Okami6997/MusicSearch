@@ -10,12 +10,12 @@ import requests
 
 from backend.downloader import DownloadManager, DownloadStatus, DownloadTask
 from backend.tidal import TidalDownloader
-from helpers import TestCase, fake_response, run_in_threads
+from helpers import TestCase, fake_response, run_in_threads, write_work_file
 
 WAIT = 3
 
 EXIT_SCRIPT = '''
-import socket, sys, threading, time, requests
+import os, socket, sys, tempfile, threading, time, requests
 def blocked(*a, **k): raise OSError("network blocked")
 def send(self, request, **k): raise requests.ConnectionError("network blocked")
 socket.create_connection = socket.getaddrinfo = blocked
@@ -31,7 +31,9 @@ def download(task, *a):
     sys.stderr.write("started " + task.title + "\\n")
     running.set()
     time.sleep(0.3)
-    return "x.flac"
+    path = os.path.join(tempfile.mkdtemp(prefix=".download-", dir=sys.argv[2]), "x.flac")
+    open(path, "w").close()
+    return path
 manager = downloader.DownloadManager(sys.argv[2], on_progress=report)
 manager.auto_resample = False
 manager._max_workers = 1
@@ -52,7 +54,7 @@ class QueueTestCase(TestCase):
         for target in ("backend.downloader.add_download", "backend.downloader.traceback.print_exc",
                        "builtins.print"):
             self.start(target)
-        self.manager = DownloadManager()
+        self.manager = DownloadManager(self.temp_dir())
         self.manager.auto_resample = False
         # A refresh would replace the provider clients that a test mocks.
         self.manager._refresh_old_sources = lambda: None
@@ -70,6 +72,8 @@ class QueueTestCase(TestCase):
                 gate.set()
             self.gates.clear()
         self.manager.cancel_all()
+        # A worker writes into the output folder, which is removed next.
+        self.wait_until(lambda: not self.manager._workers)
 
     def event(self, store, name):
         with self.lock:
@@ -95,7 +99,7 @@ class QueueTestCase(TestCase):
             progress_cb(1, 2)
             if task.title in self.failing:
                 raise ValueError("boom")
-            return f"/nowhere/{task.title}.flac"
+            return write_work_file(self.manager.output_dir, f"{task.title}.flac")
         finally:
             with self.lock:
                 self.active -= 1

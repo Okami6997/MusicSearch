@@ -45,7 +45,8 @@ The web interface uses the name SongsFetch.
 - Title, artist, album, track and disc number, year, genre, label, ISRC and cover art
 - Synchronised or plain lyrics from LRCLIB, embedded in the file
 - FLAC, Opus, MP3 and M4A
-- Folder layout `Artist/Album (Year)/01 - Title`
+- Folder layout `Artist/Album (Year)/01 - Title`. A download of an album puts all tracks under the album artist
+- A download never replaces a file. A song that is already in your library in the same format does not get a second copy.
 
 **Library**
 

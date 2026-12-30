@@ -158,7 +158,7 @@ test("each download function sends the options", async () => {
     const sent = [];
     const { context, window: w } = load(["window.sfDownload", "window.sfDownloadAlbum", "window.sfDownloadResolvedTrack",
         "renderAlbumResults", "renderPlaylistResults"], {
-        fetch: async (url, init) => { sent.push([url, JSON.parse(init.body).options]); return { json: async () => ({}) }; },
+        fetch: async (url, init) => { const body = JSON.parse(init.body); sent.push([url, body.options, body.album_artist]); return { json: async () => ({}) }; },
         updateQueueBadge() {}, _renderCollection() {}, _resolvedTrackDownloadContext: { isrc: "i" },
     });
     // The two views define their "Download all" functions.
@@ -173,4 +173,6 @@ test("each download function sends the options", async () => {
     assert.deepStrictEqual(sent.map(([, options]) => options), Array(5).fill(o));
     w.sfDownload("u");
     assert.strictEqual(sent.at(-1)[1], undefined);
+    w.sfDownload("u", "", "t", "a", "", "", 0, 0, 0, 0, "", "", o, "V");
+    assert.strictEqual(sent.at(-1)[2], "V");
 });

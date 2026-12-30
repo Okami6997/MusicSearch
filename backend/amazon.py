@@ -262,6 +262,7 @@ class AmazonDownloader:
                 "title": title,
                 "artist": artist,
                 "album": album,
+                "album_artist": album_artist,
                 "cover_url": cover,
                 "duration_ms": 0,
                 "track_number": last_number,

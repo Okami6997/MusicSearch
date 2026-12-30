@@ -6,7 +6,7 @@ const { section, load: loadApp } = require("./helpers");
 
 function load() {
     const posts = [], handlers = {};
-    const app = loadApp(["renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText", "playBtn", "PLAY_PATH", "window._sfRetryTask"], {
+    const app = loadApp(["IN_LIBRARY", "renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText", "playBtn", "PLAY_PATH", "window._sfRetryTask"], {
         queueData: [], queueModal: { classList: { contains: () => false } },
         socket: { on: (name, fn) => { handlers[name] = fn; } },
         refreshProviderHealth() {}, updateQueueBadge() {}, refreshQueue: async () => {},
@@ -84,4 +84,13 @@ test("a completed download shows its note as a short, escaped warning", () => {
     const [, title, shown] = html.match(/class="queue-reason queue-warning" title="([^"]*)">([^<]*)</);
     assert.ok(title.endsWith("y".repeat(500)));
     assert.ok(shown.endsWith("...") && !shown.includes("\n") && !shown.includes("y".repeat(120)));
+});
+
+test("a song of the library is no new download and no warning", () => {
+    const app = load();
+    const task = { id: "7", title: "t", status: "completed", error: "Already in your library", source: "" };
+    const html = app.row(task);
+    assert.ok(html.includes("Already in your library") && !html.includes("Done") && !html.includes("queue-warning"));
+    app.progress(task);
+    assert.deepStrictEqual(app.toasts, ['"t" is already in your library']);
 });

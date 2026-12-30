@@ -8,7 +8,7 @@ const helpers = require("./helpers");
 const HELPERS = ["serviceBadge", "fmtDuration", "fmtSize", "previewBtn", "_previewUrl", "_noPreview",
     "coverImg", "_plural", "_optionsBtn", "_trackButtons", "playBtn", "PLAY_PATH"];
 const FILES = ["renderFileRow", "renderFileMetaSummary", "fileFormat", "emptyState"];
-const QUEUE = ["renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText"];
+const QUEUE = ["IN_LIBRARY", "renderQueue", "queueGroup", "queueRow", "patchQueue", "statusText"];
 const FOLDERS = { files: { input: "#files-path", list: "#files-list" }, analysis: { input: "#analysis-path", list: "#analysis-files" }, resample: { input: "#resample-dir", list: "#resample-files" } };
 
 // A toast here means an error that a renderer caught.
@@ -67,7 +67,7 @@ function withOptions({ fn, args: [title, callback] }) {
 
 const track = (s) => ({
     url: s, isrc: s, title: s, artist: s, album: s, cover_url: s, year: s,
-    duration_ms: 1000, track_number: 2, total_tracks: 3, disc_number: 1, preview_url: s,
+    duration_ms: 1000, track_number: 2, total_tracks: 3, disc_number: 1, preview_url: s, album_artist: s,
 });
 const downloadArgs = (s) => [s, s, s, s, s, s, 1000, 2, 3, 1, s];
 const album = (s) => ({ id: s, source: s, title: s, artist: s, cover_url: s });
@@ -86,8 +86,8 @@ test("search result rows pass values to their handlers unchanged", () => {
     for (const s of TITLES) {
         const [preview, download, options] = clicks(context._renderTrackRow(track(s), "qobuz"));
         assert.deepStrictEqual(preview.args, [s]);
-        assert.deepStrictEqual(download.args, downloadArgs(s));
-        assert.deepStrictEqual(withOptions(options), { title: s, fn: "sfDownload", args: [...downloadArgs(s), "", OPTIONS] });
+        assert.deepStrictEqual(download.args, [...downloadArgs(s), "", undefined, s]);
+        assert.deepStrictEqual(withOptions(options), { title: s, fn: "sfDownload", args: [...downloadArgs(s), "", OPTIONS, s] });
 
         const [artist] = clicks(context._renderArtistRow({ id: s, source: s, name: s, image_url: s }, "qobuz"));
         assert.deepStrictEqual(artist.args, ["artist", s, s, s, "", s]);
@@ -113,8 +113,8 @@ test("detail modal rows pass values to their handlers unchanged", () => {
     for (const s of TITLES) {
         const [preview, download, options] = clicks(context.renderExpandItems("album", [track(s)], "qobuz"));
         assert.deepStrictEqual(preview.args, [s]);
-        assert.deepStrictEqual(download.args, downloadArgs(s));
-        assert.deepStrictEqual(withOptions(options).args, [...downloadArgs(s), "", OPTIONS]);
+        assert.deepStrictEqual(download.args, [...downloadArgs(s), "", undefined, s]);
+        assert.deepStrictEqual(withOptions(options).args, [...downloadArgs(s), "", OPTIONS, s]);
         const [view, get] = clicks(context.renderExpandItems("artist", [album(s)], "qobuz"));
         assert.deepStrictEqual(view.args, ["album", s, s, s, s, s]);
         assert.deepStrictEqual(get.args, [s, s, s, s, s]);
@@ -127,7 +127,7 @@ test("resolved album and playlist views pass values to their handlers unchanged"
     for (const s of TITLES) {
         for (const render of ["renderAlbumResults", "renderPlaylistResults"]) {
             app.context[render]("u", { tracks: [track(s)] }, {});
-            assert.deepStrictEqual(clicks(actions())[3].args, downloadArgs(s), render);
+            assert.deepStrictEqual(clicks(actions())[3].args, [...downloadArgs(s), "", undefined, s], render);
         }
     }
 });
