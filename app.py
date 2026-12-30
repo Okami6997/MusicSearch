@@ -500,10 +500,12 @@ def resolve_playlist():
     platform = parsed.get("platform", "")
 
     tracks: list[dict] = []
+    notice = ""
     try:
         if platform == "spotify":
             from backend.spotify import SpotifyDownloader
-            tracks = SpotifyDownloader().expand_playlist(url)
+            spotify = SpotifyDownloader()
+            tracks, notice = spotify.expand_playlist(url), spotify.notice
         elif platform == "youtube":
             from backend.youtube import YouTubeDownloader
             tracks = YouTubeDownloader().expand_playlist(url)
@@ -519,7 +521,7 @@ def resolve_playlist():
 
         if not tracks:
             return jsonify({"error": _cannot_open(platform, "playlist")}), 404
-        return jsonify({"tracks": tracks, "count": len(tracks), "platform": platform})
+        return jsonify({"tracks": tracks, "count": len(tracks), "platform": platform, "notice": notice})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -1619,19 +1621,19 @@ def download_playlist():
                     title=t.get("title", ""),
                     artist=t.get("artist", ""),
                     album=t.get("album", ""),
+                    album_artist=t.get("album_artist", ""),
                     cover_url=t.get("cover_url", ""),
                     duration_ms=int(t.get("duration_ms", 0)),
                     track_number=int(t.get("track_number", 0) or 0),
                     total_tracks=int(t.get("total_tracks", 0) or 0),
-                    disc_number=1,
-                    total_discs=1,
+                    disc_number=int(t.get("disc_number", 0) or 1),
                     year=str(t.get("year", ""))[:4],
                     batch_id=playlist_batch_id,
                     batch_seq=idx,
                     options=options,
                 )
                 task_ids.append(task_id)
-            return jsonify({"task_ids": task_ids, "count": len(task_ids)})
+            return jsonify({"task_ids": task_ids, "count": len(task_ids), "notice": spotify.notice})
         except Exception as e:
             return jsonify({"error": f"Spotify playlist fetch failed: {str(e)}"}), 500
 

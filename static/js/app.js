@@ -581,11 +581,11 @@
             </div>`;
     }
 
-    function _renderCollection(cover, title, line, tracks, download, number) {
+    function _renderCollection(cover, title, lines, tracks, download, number) {
         hideAll();
         const card = $("#resolve-results");
         card.classList.remove("hidden");
-        card.innerHTML = `${_linkHead(cover, title, [line])}
+        card.innerHTML = `${_linkHead(cover, title, lines)}
             ${_collectionActions(tracks, title, download)}
             <div class="expand-list">${tracks.map((t, i) => _renderAlbumTrackRow(t, number(t, i))).join("")}</div>`;
     }
@@ -595,7 +595,7 @@
         const first = tracks[0] || {};
         _renderCollection(first.cover_url || resolveData?.cover_url,
             first.album || resolveData?.album || resolveData?.title || "Album",
-            first.artist || resolveData?.artist, tracks, "window._sfDownloadAlbumTracks",
+            [first.artist || resolveData?.artist], tracks, "window._sfDownloadAlbumTracks",
             (t, i) => t.track_number || i + 1);
 
         // Store tracks for "Download All" button
@@ -624,7 +624,7 @@
         const platform = { spotify: "Spotify", youtube: "YouTube", apple_music: "Apple Music",
             soundcloud: "SoundCloud" }[playlistData.platform] || playlistData.platform;
         const kind = platform ? `${platform} playlist` : "Playlist";
-        _renderCollection(tracks[0]?.cover_url, resolveData?.title || kind, resolveData?.title ? kind : "", tracks, "window._sfDownloadPlaylistTracks",
+        _renderCollection(tracks[0]?.cover_url, resolveData?.title || kind, [resolveData?.title ? kind : "", playlistData.notice], tracks, "window._sfDownloadPlaylistTracks",
             (t, i) => i + 1);
 
         window._playlistTracksCache = tracks;

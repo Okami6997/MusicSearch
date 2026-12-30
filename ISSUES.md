@@ -65,7 +65,7 @@
 - [x] Open links from `youtube.com` and `youtu.be`, and Spotify links with a language part (for example `open.spotify.com/intl-de/track/...`).
 - [x] Repair the Amazon Music search: use the GraphQL service of the new web player (GitHub: #55).
 - [x] Delete a full album from the Library, also with its cover and other files (GitHub: #60).
-- [ ] Integrate with Spotify API for metadata retrieval
+- [x] Open Spotify playlists with more than 100 songs, with the album, cover and track number of each song.
 - [x] Create a user-friendly interface for selecting download options: source, quality, format, conversion and tags for one download (GitHub: #2).
 - [x] Implement error handling for failed downloads: automatic retry, retry button, clear reasons (GitHub: #3)
 - [ ] Create a feature to manage downloaded music (e.g., organize by artist, album)

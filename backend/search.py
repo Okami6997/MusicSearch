@@ -199,6 +199,8 @@ class SpotifySearchClient:
     TOTP_DIGITS = 6
 
     SEARCH_SHA256 = "21b3fe49546912ba782db5c47e9ef5a7dbd20329520ba0c7d0fcfadee671d24e"
+    PLAYLIST_SHA256 = "5c94045b048151be305a86df3e5c339309cbe07082e2f7975dbf14b055b06e6b"
+    PLAYLIST_PAGE = 200
 
     def __init__(self, timeout: float = 20.0):
         from .proxy_config import configure_session_proxy
@@ -324,31 +326,15 @@ class SpotifySearchClient:
             return uri.split(":")[-1]
         return uri.rstrip("/").split("/")[-1]
 
-    def search_tracks(self, query: str, limit: int = 10, offset: int = 0) -> list[dict[str, Any]]:
+    def _query(self, operation: str, sha256: str, variables: dict) -> dict:
         self._fetch_client_token()
-        payload = {
-            "variables": {
-                "searchTerm": query,
-                "offset": max(0, int(offset)),
-                "limit": max(1, min(int(limit), 50)),
-                "numberOfTopResults": 5,
-                "includeAudiobooks": True,
-                "includeArtistHasConcertsField": False,
-                "includePreReleases": True,
-                "includeAuthors": False,
-                "includeEpisodeContentRatingsV2": False,
-            },
-            "operationName": "searchDesktop",
-            "extensions": {
-                "persistedQuery": {
-                    "version": 1,
-                    "sha256Hash": self.SEARCH_SHA256,
-                }
-            },
-        }
         resp = self.session.post(
             "https://api-partner.spotify.com/pathfinder/v2/query",
-            json=payload,
+            json={
+                "variables": variables,
+                "operationName": operation,
+                "extensions": {"persistedQuery": {"version": 1, "sha256Hash": sha256}},
+            },
             headers={
                 "User-Agent": self.UA,
                 "Accept": "application/json",
@@ -362,7 +348,65 @@ class SpotifySearchClient:
             timeout=self.timeout,
         )
         resp.raise_for_status()
-        data = resp.json()
+        return resp.json()
+
+    @staticmethod
+    def _names(artists: dict | None) -> str:
+        names = [((a or {}).get("profile") or {}).get("name") for a in (artists or {}).get("items") or []]
+        return ", ".join(filter(None, names))
+
+    def playlist_tracks(self, playlist_id: str) -> list[dict[str, Any]]:
+        """All tracks of a public playlist. Raises an error if a part is missing."""
+        tracks: list[dict[str, Any]] = []
+        offset, total = 0, 1
+        while offset < total:
+            data = call_with_retries(lambda: self._query("fetchPlaylistContents", self.PLAYLIST_SHA256, {
+                "uri": f"spotify:playlist:{playlist_id}", "offset": offset, "limit": self.PLAYLIST_PAGE,
+                "includeEpisodeContentRatingsV2": False,
+            }))
+            content = ((data.get("data") or {}).get("playlistV2") or {}).get("content") or {}
+            items, total = content.get("items") or [], content.get("totalCount")
+            if total is None or (total > offset and not items):
+                raise ValueError("Spotify did not send the full playlist")
+            offset += len(items)
+            for item in items:
+                track = ((item or {}).get("itemV2") or {}).get("data") or {}
+                uri = track.get("uri") or ""
+                # An episode is no song. A local file has no page, and other names for its fields.
+                if not track.get("name") or not uri.startswith(("spotify:track:", "spotify:local:")):
+                    continue
+                album = track.get("albumOfTrack") or {}
+                covers = sorted((album.get("coverArt") or {}).get("sources") or [], key=lambda c: c.get("height") or 0)
+                tracks.append({
+                    "title": track["name"],
+                    "artist": self._names(track.get("artists")) or track.get("artistName") or "",
+                    "album": album.get("name") or track.get("albumName") or "",
+                    "album_artist": self._names(album.get("artists")),
+                    "cover_url": covers[-1].get("url") or "" if covers else "",
+                    "duration_ms": int((track.get("trackDuration") or track.get("localTrackDuration") or {})
+                                       .get("totalMilliseconds") or 0),
+                    "track_number": track.get("trackNumber") or 0,
+                    "total_tracks": 0,
+                    "disc_number": track.get("discNumber") or 1,
+                    "year": ((album.get("date") or {}).get("isoString") or "")[:4],
+                    "isrc": "",
+                    "url": f"https://open.spotify.com/track/{uri.split(':')[-1]}" if uri.startswith("spotify:track:") else "",
+                    "source": "spotify",
+                })
+        return tracks
+
+    def search_tracks(self, query: str, limit: int = 10, offset: int = 0) -> list[dict[str, Any]]:
+        data = self._query("searchDesktop", self.SEARCH_SHA256, {
+            "searchTerm": query,
+            "offset": max(0, int(offset)),
+            "limit": max(1, min(int(limit), 50)),
+            "numberOfTopResults": 5,
+            "includeAudiobooks": True,
+            "includeArtistHasConcertsField": False,
+            "includePreReleases": True,
+            "includeAuthors": False,
+            "includeEpisodeContentRatingsV2": False,
+        })
 
         items = (
             (((data.get("data") or {}).get("searchV2") or {}).get("tracksV2") or {})
@@ -416,44 +460,17 @@ class SpotifySearchClient:
 
     def search_albums(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
         """Search Spotify albums via pathfinder endpoint."""
-        self._fetch_client_token()
-        payload = {
-            "variables": {
-                "searchTerm": query,
-                "offset": 0,
-                "limit": max(1, min(int(limit), 50)),
-                "numberOfTopResults": 5,
-                "includeAudiobooks": True,
-                "includeArtistHasConcertsField": False,
-                "includePreReleases": True,
-                "includeAuthors": False,
-                "includeEpisodeContentRatingsV2": False,
-            },
-            "operationName": "searchDesktop",
-            "extensions": {
-                "persistedQuery": {
-                    "version": 1,
-                    "sha256Hash": self.SEARCH_SHA256,
-                }
-            },
-        }
-        resp = self.session.post(
-            "https://api-partner.spotify.com/pathfinder/v2/query",
-            json=payload,
-            headers={
-                "User-Agent": self.UA,
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._access_token}",
-                "Client-Token": self._client_token,
-                "Spotify-App-Version": self._client_version,
-                "Origin": "https://open.spotify.com",
-                "Referer": "https://open.spotify.com/",
-            },
-            timeout=self.timeout,
-        )
-        resp.raise_for_status()
-        data = resp.json()
+        data = self._query("searchDesktop", self.SEARCH_SHA256, {
+            "searchTerm": query,
+            "offset": 0,
+            "limit": max(1, min(int(limit), 50)),
+            "numberOfTopResults": 5,
+            "includeAudiobooks": True,
+            "includeArtistHasConcertsField": False,
+            "includePreReleases": True,
+            "includeAuthors": False,
+            "includeEpisodeContentRatingsV2": False,
+        })
 
         items = (
             (((data.get("data") or {}).get("searchV2") or {}).get("albumsV2") or {})
