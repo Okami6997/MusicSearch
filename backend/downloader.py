@@ -602,10 +602,8 @@ class DownloadManager:
                     ameta = self.amazon.fetch_track_metadata(links["amazon_url"])
                     if ameta.get("isrc"):
                         isrc = ameta.get("isrc", "")
-                    task.title = ameta.get("title", "") or task.title
-                    task.artist = ameta.get("artist", "") or task.artist
-                    task.album = ameta.get("album", "") or task.album
-                    task.year = ameta.get("year", "") or task.year
+                    # Only what is missing: another name would give a second file of the same song.
+                    self._apply_track_metadata(task, ameta, links)
                 except Exception:
                     pass
             elif isrc:

@@ -414,6 +414,17 @@ class TaskTests(OptionsTestCase):
         self.assertEqual(self.run_task().status, DownloadStatus.CANCELLED)
         self.assertEqual(self.files(), ["a", "a/other", "a/other/song.flac"])
 
+    def test_the_amazon_page_does_not_rename_a_song(self):
+        self.source()
+        url = "https://music.amazon.com/tracks/B000000001"
+        self.start_object(self.manager.songlink, "get_all_urls", return_value={"amazon_url": url})
+        page = self.start_object(self.manager.amazon, "fetch_track_metadata", return_value={
+            "title": "Intro [Explicit]", "artist": "x", "album": "Deluxe", "cover_url": "https://img/c.jpg"})
+        task = self.run_task(url=url)
+        page.assert_called_once()
+        self.assertEqual((task.status, task.cover_url), (DownloadStatus.COMPLETED, "https://img/c.jpg"))
+        self.assertEqual(self.files(), ["a", "a/b", "a/b/Intro.flac"])
+
     def test_an_empty_download_folder_stays(self):
         # Names without a valid character give no folder, so the song goes directly into the download folder.
         music, new = (os.path.join(self.tmp, *names) for names in (("mine", "music"), ("new",)))

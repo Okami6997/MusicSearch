@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.parse import parse_qs, unquote_plus, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 from urllib3.exceptions import ReadTimeoutError
@@ -14,6 +14,7 @@ from urllib3.exceptions import ReadTimeoutError
 import app as app_module
 from backend.qobuz import QobuzDownloader
 from backend import search as search_module
+from backend.search import AmazonSearchClient
 from backend.soundcloud import SoundCloudClient
 from backend.tidal import TidalSearchClient
 from helpers import TestCase, fake_response
@@ -53,12 +54,16 @@ def request_key(url):
     return {
         "music.youtube.com": "youtube_tracks",
         "music.amazon.com": "amazon_config",
-        "na.web.skill.music.a2z.com": "amazon_tracks",
+        "gql.music.amazon.com": "amazon_tracks",
         "clienttoken.spotify.com": "spotify_clienttoken",
         "api-partner.spotify.com": "spotify_tracks",
         "soundcloud.com": "soundcloud_page",
         "api-v2.soundcloud.com": "soundcloud_tracks",
     }.get(host, "other")
+
+
+def amazon_answer(*nodes):
+    return {"data": {"specificationSearch": {"result": [{"edges": [{"node": node} for node in nodes]}]}}}
 
 
 def bodies(title):
@@ -96,10 +101,8 @@ def bodies(title):
             "tracksV2": {"items": [{"item": {"data": {"uri": "spotify:track:1", "name": t}}} for t in rows]},
             "albumsV2": {"items": [{"data": {"uri": "spotify:album:1", "name": t}} for t in rows]},
         }}},
-        "amazon_config": {"deviceId": "d", "sessionId": "s", "csrf": {"token": "t", "ts": "1", "rnd": "2"}},
-        "amazon_tracks": {"items": [
-            {"primaryText": {"text": t}, "iconButton": {"observer": {"storageKey": "B1:B2"}}} for t in rows
-        ]},
+        "amazon_config": {"deviceId": "d", "deviceType": "t"},
+        "amazon_tracks": amazon_answer(*({"id": "B1", "title": t} for t in rows)),
         "soundcloud_page": 'window.__sc_hydration = [{"hydratable":"apiClient","data":{"id":"cid"}}];',
         "soundcloud_tracks": {"collection": [{"id": 1, "title": t} for t in rows]},
         "gw1": tidal,
@@ -180,9 +183,7 @@ class QueryTests(SearchTestCase):
             if key == "spotify_tracks":
                 found.setdefault(key, []).append(json.loads(request.body)["variables"]["searchTerm"])
             if key == "amazon_tracks":
-                body = json.loads(request.body)
-                referer = urlsplit(request.headers["Referer"]).path.split("/search/")[1]
-                found[key] = [body["suggestedKeyword"], json.loads(body["keyword"])["keyword"], unquote_plus(referer)]
+                found[key] = [json.loads(request.body)["variables"]["text"]]
         return found
 
     def test_query_and_titles_pass_through_unchanged(self):
@@ -343,14 +344,64 @@ class StatusTests(SearchTestCase):
         self.assertEqual(self.search()["source_status"]["amazon_tracks"]["status"], "degraded")
         self.assertEqual(self.count("amazon_tracks"), 3)
 
-    def test_amazon_null_storage_key(self):
-        self.answers = {"amazon_tracks": {"items": [
-            {"primaryText": {"text": "a"}, "iconButton": {"observer": {"storageKey": None}}},
-            {"primaryText": {"text": "b"}, "iconButton": {"observer": {"storageKey": "B1:B2"}}},
-        ]}}
-        data = self.search()
-        self.assertEqual(data["source_status"]["amazon_tracks"]["status"], "healthy")
-        self.assertEqual([r["title"] for r in data["amazon_tracks"]], ["b"])
+    def test_amazon_track_fields(self):
+        def artists(*names, role="PRIMARY"):
+            return [{"role": role, "node": {"name": name}} for name in names]
+
+        full = {
+            "id": "B1", "title": "Song [Explicit]", "duration": 125, "previewUrl": "https://music.amazon.com/getSampleTrack/B1",
+            "contributingArtists": {"edges": artists("Tyler, The Creator", "B", "C") + artists("D", role="FEATURED")},
+            "album": {"title": "Album [Explicit]", "contributingArtists": {"edges": artists("Tyler, The Creator", "B")}},
+            "images": [{"url": "https://img/large.jpg", "width": 2560}, {"url": "https://img/500.jpg", "width": 500}],
+        }
+        empty = {"id": "B2", "title": "Bare", "duration": None, "previewUrl": None, "contributingArtists": None,
+                 "album": None, "images": None}
+        # A node without fields is something else than a track. A part that failed is null.
+        answer = amazon_answer(full, {}, None, empty)
+        result = answer["data"]["specificationSearch"]["result"]
+        result.append(None)
+        for entries in (result[0]["edges"], full["contributingArtists"]["edges"], full["images"]):
+            entries.append(None)
+        self.answers = {"amazon_tracks": answer}
+        first, second = self.search()["amazon_tracks"]
+        names = ("id", "title", "artist", "album", "album_artist", "duration_ms", "cover_url", "preview_url", "url")
+        self.assertEqual([first[n] for n in names], [
+            "B1", "Song", "Tyler, The Creator, B & C feat. D", "Album [Explicit]", "Tyler, The Creator & B", 125000,
+            "https://img/500.jpg", full["previewUrl"], "https://music.amazon.com/tracks/B1"])
+        self.assertEqual([second[n] for n in names],
+                         ["B2", "Bare", "", "", "", 0, "", "", "https://music.amazon.com/tracks/B2"])
+
+    def test_amazon_request(self):
+        self.search(external_limit=7)
+        [request] = [request for key, request, _ in self.requests if key == "amazon_tracks"]
+        # Without one of these headers Amazon answers with 401.
+        self.assertEqual({name: request.headers[name] for name in (
+            "x-api-key", "x-amzn-device-id", "x-amzn-device-type", "music-territory")},
+            {"x-api-key": AmazonSearchClient.API_KEY, "x-amzn-device-id": "d", "x-amzn-device-type": "t",
+             "music-territory": "US"})
+        body = json.loads(request.body)
+        self.assertEqual(body["variables"]["specifications"], [{"label": "songs", "types": ["track"], "limit": 7}])
+        for field in ("id", "title", "duration", "previewUrl", "contributingArtists", "album", "images", "role", "width"):
+            self.assertRegex(body["query"], rf"\b{field}\b")
+
+    def test_amazon_error_is_not_an_empty_result(self):
+        error = {"errors": [{"message": "Access denied"}]}
+        cases = {  # answer: status and number of tracks
+            "nothing found": (amazon_answer(), "healthy", 0),
+            "error about one field": ({**amazon_answer({"id": "B1", "title": "a"}), **error}, "healthy", 1),
+            "error": ({**error, "data": None}, "error", 0),
+            "error and empty lists": ({**amazon_answer(), **error}, "error", 0),
+            "error and empty tracks": ({**amazon_answer(None, {"id": "B1", "title": None}), **error}, "error", 0),
+            "new format": ({"data": {"search": {}}}, "error", 0),
+        }
+        for name, (answer, status, count) in cases.items():
+            with self.subTest(name):
+                self.answers = {"amazon_tracks": answer}
+                data = self.search()
+                self.assertEqual((data["source_status"]["amazon_tracks"]["status"], len(data["amazon_tracks"])),
+                                 (status, count))
+        self.answers = {"amazon_config": {"deviceId": "d"}}
+        self.assertEqual(self.search()["source_status"]["amazon_tracks"]["error"], "Amazon public config has no device ID")
 
     def test_youtube_null_objects_keep_every_row(self):
         def row(video_id, title, **extra):
@@ -430,10 +481,6 @@ class StatusTests(SearchTestCase):
         entry = self.search()["source_status"]["soundcloud_tracks"]
         self.assertEqual(entry["status"], "error")
         self.assertIn("client id", entry["error"])
-
-    def test_amazon_config_without_csrf(self):
-        self.answers = {"amazon_config": {"deviceId": "d", "sessionId": "s"}}
-        self.assertEqual(self.search()["source_status"]["amazon_tracks"]["status"], "error")
 
     def test_spotify_albums_failure_keeps_the_tracks(self):
         self.answers = {"spotify_tracks": [None, 500]}

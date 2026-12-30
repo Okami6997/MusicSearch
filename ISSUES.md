@@ -63,7 +63,7 @@
 - [x] Replace SongLink, which closed its public API: own track matching, Tidal and Amazon albums from public pages (GitHub: #33).
 - [x] Consolidate the tests: shared helpers for the Python and the browser tests, and tables for tests of the same behaviour.
 - [x] Open links from `youtube.com` and `youtu.be`, and Spotify links with a language part (for example `open.spotify.com/intl-de/track/...`).
-- [ ] Repair the Amazon Music search. Amazon removed the `csrf` field from its public `config.json`.
+- [x] Repair the Amazon Music search: use the GraphQL service of the new web player (GitHub: #55).
 - [ ] Integrate with Spotify API for metadata retrieval
 - [x] Create a user-friendly interface for selecting download options: source, quality, format, conversion and tags for one download (GitHub: #2).
 - [x] Implement error handling for failed downloads: automatic retry, retry button, clear reasons (GitHub: #3)

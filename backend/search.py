@@ -11,9 +11,7 @@ import hmac
 import json
 import re
 import time
-import uuid
 from typing import Any
-from urllib.parse import quote_plus, urlparse
 
 import requests
 from urllib3.exceptions import ReadTimeoutError
@@ -77,13 +75,28 @@ def classify_search_error(exc: Exception) -> tuple[str, str]:
 
 
 class AmazonSearchClient:
-    """Amazon Music public web search via showSearch endpoint."""
+    """Anonymous Amazon Music search via the GraphQL service of the web player."""
 
     UA = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/145.0.0.0 Safari/537.36"
     )
+    # The web player sends this key for visitors without a login.
+    API_KEY = "amzn1.application.0358fbc02a0f449698f433a15e1f8712"
+    # The web player sends the hash of a longer query, which can change with each release.
+    QUERY = """
+        query Search($text: String!, $specifications: [SearchSpecification]) {
+          specificationSearch(specificationSearchInput: {searchText: $text, specifications: $specifications}) {
+            result { edges { node { ... on Track {
+              id title duration previewUrl
+              contributingArtists { edges { role node { name } } }
+              album { title contributingArtists { edges { role node { name } } } }
+              images { url width }
+            } } } }
+          }
+        }
+    """
 
     def __init__(self, timeout: float = 15.0):
         from .proxy_config import configure_session_proxy
@@ -93,163 +106,75 @@ class AmazonSearchClient:
         configure_session_proxy(self.session)
 
     @staticmethod
-    def _currency_for_host(host: str) -> str:
-        if host.endswith(".in"):
-            return "INR"
-        if host.endswith(".co.uk"):
-            return "GBP"
-        if host.endswith(".de") or host.endswith(".fr") or host.endswith(".it") or host.endswith(".es"):
-            return "EUR"
-        return "USD"
+    def _entries(parent: dict | None, name: str) -> list[dict]:
+        """A list of the answer. GraphQL sends null in place of a part that failed."""
+        return [entry for entry in (parent or {}).get(name) or [] if entry]
 
-    def _fetch_public_config(self, base_url: str) -> dict:
-        r_cfg = self.session.get(f"{base_url}/config.json", timeout=20)
-        r_cfg.raise_for_status()
-        try:
-            cfg = r_cfg.json()
-        except Exception:
-            raise ValueError("Failed to parse config.json from Amazon search (invalid or blocked response)")
-        csrf = cfg.get("csrf") or {}
-        if not cfg.get("deviceId") or not cfg.get("sessionId") or not csrf.get("token"):
-            raise ValueError("Amazon public config is missing required session fields")
-        return cfg
-
-    @staticmethod
-    def _text_value(value) -> str:
-        if isinstance(value, dict):
-            return (value.get("text") or "").strip()
-        if isinstance(value, str):
-            return value.strip()
-        return ""
-
-    def _extract_track_info(self, obj, seen_asins: set[str]) -> list[dict[str, str]]:
-        results: list[dict[str, str]] = []
-        if isinstance(obj, dict):
-            title_text = self._text_value(obj.get("primaryText") or obj.get("titleText"))
-            artist_text = self._text_value(obj.get("secondaryText") or obj.get("subsequentText"))
-            image_url = obj.get("image") if isinstance(obj.get("image"), str) else ""
-            observer = ((obj.get("iconButton") or {}).get("observer") or {})
-            storage_key = (observer.get("storageKey") or "") if isinstance(observer, dict) else ""
-
-            track_asin = ""
-            album_asin = ""
-            if ":" in storage_key:
-                album_asin, track_asin = storage_key.split(":", 1)
-            elif storage_key.startswith("B"):
-                track_asin = storage_key
-
-            if title_text and track_asin and track_asin not in seen_asins:
-                seen_asins.add(track_asin)
-                results.append({
-                    "asin": track_asin,
-                    "album_asin": album_asin,
-                    "title": title_text,
-                    "artist": artist_text,
-                    "image_url": image_url,
-                })
-
-            for value in obj.values():
-                if isinstance(value, (dict, list)):
-                    results.extend(self._extract_track_info(value, seen_asins))
-        elif isinstance(obj, list):
-            for item in obj:
-                results.extend(self._extract_track_info(item, seen_asins))
-        return results
+    @classmethod
+    def _artist_names(cls, artists: dict | None) -> str:
+        """The names as the Amazon pages write them: "A, B & C feat. D"."""
+        main, guests = [], []
+        for edge in cls._entries(artists, "edges"):
+            name = (edge.get("node") or {}).get("name")
+            if name:
+                (guests if edge.get("role") == "FEATURED" else main).append(name)
+        return " feat. ".join(" & ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+                              for names in (main, guests) if names)
 
     def search_tracks(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
-        base_url = "https://music.amazon.com"
-        host = urlparse(base_url).netloc
-        cfg = self._fetch_public_config(base_url)
-        # Header values must be latin-1, so the query goes into URLs percent-encoded.
-        quoted = quote_plus(query)
-        request_id = str(uuid.uuid4())
-        timestamp_ms = str(int(time.time() * 1000))
-        headers = {
-            "User-Agent": self.UA,
-            "Content-Type": "application/json",
-            "Referer": f"{base_url}/search/{quoted}?filter=IsLibrary%257Cfalse&sc=none",
-            "Origin": base_url,
-        }
-        inner_headers = json.dumps({
-            "x-amzn-authentication": json.dumps({
-                "interface": "ClientAuthenticationInterface.v1_0.ClientTokenElement",
-                "accessToken": cfg.get("accessToken", ""),
-            }, separators=(",", ":")),
-            "x-amzn-device-model": "WEBPLAYER",
-            "x-amzn-device-width": "1920",
-            "x-amzn-device-family": "WebPlayer",
-            "x-amzn-device-id": cfg["deviceId"],
-            "x-amzn-user-agent": self.UA,
-            "x-amzn-session-id": cfg["sessionId"],
-            "x-amzn-device-height": "1080",
-            "x-amzn-request-id": request_id,
-            "x-amzn-device-language": cfg.get("displayLanguage", "en_US"),
-            "x-amzn-currency-of-preference": self._currency_for_host(host),
-            "x-amzn-os-version": "1.0",
-            "x-amzn-application-version": cfg.get("version", "1.0"),
-            "x-amzn-device-time-zone": "UTC",
-            "x-amzn-timestamp": timestamp_ms,
-            "x-amzn-csrf": json.dumps({
-                "interface": "CSRFInterface.v1_0.CSRFHeaderElement",
-                "token": cfg["csrf"]["token"],
-                "timestamp": cfg["csrf"]["ts"],
-                "rndNonce": cfg["csrf"]["rnd"],
-            }, separators=(",", ":")),
-            "x-amzn-music-domain": host,
-            "x-amzn-page-url": f"{base_url}/search/{quoted}",
-            "x-amzn-referer": "",
-            "x-amzn-affiliate-tags": "",
-            "x-amzn-ref-marker": "",
-            "x-amzn-weblab-id-overrides": "",
-            "x-amzn-video-player-token": "",
-            "x-amzn-feature-flags": "hd-supported,uhd-supported",
-            "x-amzn-has-profile-id": "",
-            "x-amzn-age-band": "",
-        })
-        payload = {
-            "filter": '{"IsLibrary":["false"]}',
-            "keyword": json.dumps({
-                "interface": "Web.TemplatesInterface.v1_0.Touch.SearchTemplateInterface.SearchKeywordClientInformation",
-                "keyword": query,
-            }, separators=(",", ":")),
-            "suggestedKeyword": query,
-            "userHash": json.dumps({"level": "ANONYMOUS"}, separators=(",", ":")),
-            "headers": inner_headers,
-        }
+        config = self.session.get("https://music.amazon.com/config.json", timeout=self.timeout)
+        config.raise_for_status()
+        device = config.json()
+        if not device.get("deviceId") or not device.get("deviceType"):
+            raise ValueError("Amazon public config has no device ID")
         resp = self.session.post(
-            "https://na.web.skill.music.a2z.com/api/showSearch",
-            json=payload,
-            headers=headers,
+            "https://gql.music.amazon.com/",
+            json={"query": self.QUERY, "variables": {
+                "text": query,
+                "specifications": [{"label": "songs", "types": ["track"], "limit": limit}],
+            }},
+            headers={
+                "x-api-key": self.API_KEY,
+                "x-amzn-device-id": device["deviceId"],
+                "x-amzn-device-type": device["deviceType"],
+                "music-territory": "US",
+            },
             timeout=self.timeout,
         )
         resp.raise_for_status()
-        data = resp.json()
-
-        seen_asins: set[str] = set()
-        track_info_list = self._extract_track_info(data, seen_asins)
+        answer = resp.json()
+        search = (answer.get("data") or {}).get("specificationSearch") or {}
+        nodes = [edge.get("node") or {} for part in self._entries(search, "result") for edge in self._entries(part, "edges")]
         tracks: list[dict[str, Any]] = []
-        for info in track_info_list[:limit]:
-            asin = info.get("asin", "")
-            if not asin:
+        for node in nodes[:limit]:
+            asin, album = node.get("id"), node.get("album") or {}
+            if not asin or not node.get("title"):
                 continue
+            images = sorted(self._entries(node, "images"), key=lambda image: image.get("width") or 0)
             tracks.append({
                 "id": asin,
-                "title": info.get("title", ""),
-                "artist": info.get("artist", ""),
-                "album": "",
-                "cover_url": info.get("image_url", ""),
-                "duration_ms": 0,
+                # Other services do not have this mark, so it would hide the same song there.
+                "title": node["title"].removesuffix(" [Explicit]"),
+                "artist": self._artist_names(node.get("contributingArtists")),
+                "album": album.get("title") or "",
+                "album_artist": self._artist_names(album.get("contributingArtists")),
+                # The smallest one has 500 pixels, the largest one up to 2560.
+                "cover_url": images[0].get("url") or "" if images else "",
+                "duration_ms": (node.get("duration") or 0) * 1000,
                 "url": f"https://music.amazon.com/tracks/{asin}",
                 "isrc": "",
                 "hires": False,
                 "bit_depth": 0,
                 "sample_rate": 0,
                 "year": "",
-                "preview_url": "",
-                "asin": asin,
+                "preview_url": node.get("previewUrl") or "",
                 "source": "amazon",
                 "service": "Amazon Music",
             })
+        errors = self._entries(answer, "errors")
+        # An error can also be about one field only, beside good tracks.
+        if search.get("result") is None or (errors and not tracks):
+            raise ValueError(f"Amazon search failed: {errors[0].get('message') if errors else 'no result'}")
         return tracks
 
 
