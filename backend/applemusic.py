@@ -292,6 +292,8 @@ class AppleMusicDownloader:
             cover_url = cover_url.replace("100x100bb", "600x600bb")
         album_year = (album_info.get("releaseDate", "")[:4]) if album_info.get("releaseDate") else ""
         total_tracks = album_info.get("trackCount", len(tracks))
+        # A lookup of one track starts with the track, whose artist is not the album artist.
+        collection_artist = album_artist if album_info.get("wrapperType") == "collection" else ""
         
         result = []
         for t in tracks:
@@ -303,12 +305,14 @@ class AppleMusicDownloader:
                 "title": t.get("trackName", ""),
                 "artist": t.get("artistName", album_artist),
                 "album": t.get("collectionName", album_name),
+                "album_artist": collection_artist or t.get("collectionArtistName", ""),
                 "cover_url": artwork or cover_url,
                 "duration_ms": int(t.get("trackTimeMillis", 0) or 0),
                 "track_number": int(t.get("trackNumber", 0) or 0),
                 "disc_number": int(t.get("discNumber", 0) or 1),
                 "total_tracks": total_tracks,
-                "year": (t.get("releaseDate", "")[:4]) if t.get("releaseDate") else album_year,
+                # The year is part of the folder name, so an album has one.
+                "year": album_year or (t.get("releaseDate") or "")[:4],
                 "isrc": t.get("isrc", ""),
                 "url": t.get("trackViewUrl", ""),
                 "preview_url": t.get("previewUrl", ""),

@@ -296,12 +296,18 @@ def _deezer_album_tracks(album_id: str) -> list[dict]:
         "disc_number": int(t.get("disk_number", 0) or 1),
         "total_tracks": total_tracks,
         "album": album_title,
+        "album_artist": album_artist,
         "cover_url": cover_url,
         "year": album_year,
         "isrc": t.get("isrc", ""),
         "url": t.get("link", ""),
         "source": "deezer",
     } for t in rows]
+
+
+def _collection(rows: list[dict]) -> dict:
+    """The row of the album in an iTunes lookup. It has the album artist and the year of the album."""
+    return next((r for r in rows if r.get("wrapperType") == "collection"), {})
 
 
 # ── Routes ───────────────────────────────────────────────────
@@ -384,6 +390,7 @@ def resolve_album():
                     "title": t.get("title", ""),
                     "artist": t.get("performer", {}).get("name", "") or album_artist,
                     "album": album_title, "cover_url": cover_url,
+                    "album_artist": album_artist,
                     "duration_ms": int((t.get("duration", 0) or 0) * 1000),
                     "track_number": int(t.get("track_number", 0) or 0),
                     "total_tracks": total_tracks,
@@ -994,6 +1001,7 @@ def search_expand():
                         "disc_number": int(t.get("media_number", 0) or 1),
                         "total_tracks": total_tracks,
                         "album": album_title,
+                        "album_artist": album.get("artist", {}).get("name", ""),
                         "cover_url": album_cover,
                         "year": album_year,
                         "isrc": t.get("isrc", ""),
@@ -1033,9 +1041,11 @@ def search_expand():
                 timeout=20,
             )
             resp.raise_for_status()
-            rows = [r for r in resp.json().get("results", []) if r.get("wrapperType") == "track"]
+            results = resp.json().get("results", [])
+            rows = [r for r in results if r.get("wrapperType") == "track"]
+            collection = _collection(results)
             album_name = rows[0].get("collectionName", "") if rows else ""
-            album_year = (rows[0].get("releaseDate", "")[:4]) if rows else ""
+            album_year = (collection.get("releaseDate") or (rows[0].get("releaseDate") if rows else "") or "")[:4]
             total_tracks = int(rows[0].get("trackCount", 0) or len(rows)) if rows else 0
             album_cover = ""
             if rows:
@@ -1053,6 +1063,7 @@ def search_expand():
                     "disc_number": int(t.get("discNumber", 0) or 1),
                     "total_tracks": total_tracks,
                     "album": album_name,
+                    "album_artist": collection.get("artistName") or t.get("collectionArtistName", ""),
                     "cover_url": album_cover,
                     "year": album_year,
                     "isrc": "",
@@ -1178,6 +1189,7 @@ def download():
         title=title,
         artist=artist,
         album=body.get("album", ""),
+        album_artist=str(body.get("album_artist") or ""),
         cover_url=body.get("cover_url", ""),
         duration_ms=int(body.get("duration_ms", 0)),
         requested_source=str(body.get("source", "")).strip().lower(),
@@ -1210,6 +1222,7 @@ def download_batch():
             title=t.get("title", ""),
             artist=t.get("artist", ""),
             album=t.get("album", ""),
+            album_artist=str(t.get("album_artist") or ""),
             cover_url=t.get("cover_url", ""),
             duration_ms=int(t.get("duration_ms", 0)),
             track_number=int(t.get("track_number", 0)),
@@ -1270,6 +1283,7 @@ def download_album():
                     title=t.get("title", ""),
                     artist=t.get("performer", {}).get("name", "") or artist,
                     album=title,
+                    album_artist=album.get("artist", {}).get("name", ""),
                     cover_url=cover_url,
                     duration_ms=int((t.get("duration", 0) or 0) * 1000),
                     track_number=int(t.get("track_number", 0) or 0),
@@ -1304,7 +1318,8 @@ def download_album():
             if not cover_url:
                 cover_url = tracks[0].get("artworkUrl100", "").replace("100x100bb", "600x600bb")
             total_tracks = int(tracks[0].get("trackCount", 0) or len(tracks))
-            album_year = (tracks[0].get("releaseDate") or "")[:4]
+            collection = _collection(rows)
+            album_year = (collection.get("releaseDate") or tracks[0].get("releaseDate") or "")[:4]
 
             for idx, t in enumerate(tracks):
                 task_id = download_manager.add_track(
@@ -1312,6 +1327,7 @@ def download_album():
                     title=t.get("trackName", ""),
                     artist=t.get("artistName", ""),
                     album=album_name,
+                    album_artist=collection.get("artistName") or t.get("collectionArtistName", ""),
                     cover_url=cover_url,
                     duration_ms=int(t.get("trackTimeMillis", 0) or 0),
                     track_number=int(t.get("trackNumber", 0) or 0),
@@ -1343,6 +1359,7 @@ def download_album():
                     title=t.get("title", ""),
                     artist=t.get("artist", ""),
                     album=t.get("album", ""),
+                    album_artist=t.get("album_artist", ""),
                     cover_url=t.get("cover_url", ""),
                     duration_ms=int(t.get("duration_ms", 0)),
                     track_number=int(t.get("track_number", 0) or 0),
@@ -1378,6 +1395,7 @@ def download_album():
                     title=t.get("title", ""),
                     artist=t.get("artist", ""),
                     album=t.get("album", ""),
+                    album_artist=t.get("album_artist", ""),
                     cover_url=t.get("cover_url", ""),
                     duration_ms=int(t.get("duration_ms", 0)),
                     track_number=int(t.get("track_number", 0) or 0),
@@ -1408,6 +1426,7 @@ def download_album():
                     title=t.get("title", ""),
                     artist=t.get("artist", ""),
                     album=t.get("album", ""),
+                    album_artist=t.get("album_artist", ""),
                     cover_url=t.get("cover_url", ""),
                     duration_ms=int(t.get("duration_ms", 0)),
                     track_number=int(t.get("track_number", 0) or 0),
@@ -1439,6 +1458,7 @@ def download_album():
                     title=t["title"],
                     artist=t["artist"],
                     album=t["album"],
+                    album_artist=t.get("album_artist", ""),
                     cover_url=t["cover_url"],
                     duration_ms=t["duration_ms"],
                     track_number=t["track_number"],

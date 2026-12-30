@@ -376,9 +376,10 @@
 
     function _trackButtons(t) {
         const args = `'${escJs(t.url || '')}','${escJs(t.isrc || '')}','${escJs(t.title || '')}','${escJs(t.artist || '')}','${escJs(t.album || '')}','${escJs(t.cover_url || '')}',${jsNum(t.duration_ms)},${jsNum(t.track_number)},${jsNum(t.total_tracks)},${jsNum(t.disc_number)},'${escJs(t.year || '')}'`;
+        const albumArtist = `'${escJs(t.album_artist || '')}'`;
         return `${previewBtn(t)}
-                <button type="button" class="btn-dl" onclick="window.sfDownload(${args})">Download</button>
-                ${_optionsBtn(t.title, `window.sfDownload(${args},'',options)`)}`;
+                <button type="button" class="btn-dl" onclick="window.sfDownload(${args},'',undefined,${albumArtist})">Download</button>
+                ${_optionsBtn(t.title, `window.sfDownload(${args},'',options,${albumArtist})`)}`;
     }
 
     function _renderTrackRow(t, searchSource) {
@@ -721,12 +722,12 @@
     };
 
     // ── Download ────────────────────────────────────────────
-    window.sfDownload = async function (url, isrc, title, artist, album, cover, durationMs, trackNumber, totalTracks, discNumber, year, source, options) {
+    window.sfDownload = async function (url, isrc, title, artist, album, cover, durationMs, trackNumber, totalTracks, discNumber, year, source, options, albumArtist) {
         try {
             const resp = await fetch("/api/download", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ url, isrc, title, artist, album, cover_url: cover, duration_ms: durationMs, track_number: trackNumber || 0, total_tracks: totalTracks || 0, disc_number: discNumber || 0, year: year || "", source: source || "", options }),
+                body: JSON.stringify({ url, isrc, title, artist, album, cover_url: cover, duration_ms: durationMs, track_number: trackNumber || 0, total_tracks: totalTracks || 0, disc_number: discNumber || 0, year: year || "", source: source || "", options, album_artist: albumArtist || "" }),
             });
             const data = await resp.json();
             if (data.error) throw new Error(data.error);

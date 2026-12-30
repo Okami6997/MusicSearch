@@ -5,6 +5,7 @@ import re
 import shutil
 import sys
 import tempfile
+from collections import Counter
 from urllib.parse import quote
 
 import requests
@@ -429,7 +430,8 @@ class YouTubeDownloader:
         if not info:
             return []
 
-        album_title = (info.get("title") or "").removeprefix("Album - ")
+        title = info.get("title") or ""
+        album_title = title.removeprefix("Album - ")
         entries = info.get("entries", []) or []
         total_tracks = len(entries)
         tracks = []
@@ -441,8 +443,9 @@ class YouTubeDownloader:
                 continue
             tracks.append({
                 "title": e.get("title", ""),
-                "artist": e.get("uploader", "") or e.get("channel", ""),
+                "artist": (e.get("uploader") or e.get("channel") or "").removesuffix(" - Topic"),
                 "album": album_title,
+                "album_artist": "",
                 "cover_url": e.get("thumbnail", "") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
                 "duration_ms": int((e.get("duration") or 0) * 1000),
                 "track_number": idx + 1,
@@ -452,6 +455,11 @@ class YouTubeDownloader:
                 "url": f"https://music.youtube.com/watch?v={vid}",
                 "source": "youtube",
             })
+        # YouTube does not name the album artist. A playlist has none.
+        if tracks and title != album_title:
+            artist, count = Counter(t["artist"] for t in tracks).most_common(1)[0]
+            for t in tracks:
+                t["album_artist"] = artist if count * 2 > len(tracks) else "Various Artists"
         return tracks
 
     def expand_playlist(self, url_or_id: str) -> list[dict]:
@@ -609,7 +617,7 @@ class YouTubeDownloader:
     @staticmethod
     def _free_path(base: str, ext: str) -> str:
         path, number = base + ext, 0
-        while os.path.exists(path):
+        while os.path.lexists(path):
             number += 1
             path = f"{base} ({number}){ext}"
         return path

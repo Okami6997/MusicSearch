@@ -235,6 +235,7 @@ def fetch_album_tracks(album_id: str) -> list[dict]:
             "title": html.unescape(title.group(1)).strip(),
             "artist": artist,
             "album": entry.get("album") or "",
+            "album_artist": album_artist,
             "cover_url": artwork.get("640x640") or next(iter(artwork.values()), ""),
             "duration_ms": seconds * 1000,
             "track_number": number,

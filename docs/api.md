@@ -38,7 +38,7 @@ For `/api/download`, a `source` is the only download source that is used. Withou
 - Album: `qobuz` (default), `itunes`, `spotify`, `amazon`, `youtube`, `deezer`, `tidal`
 - Playlist: `apple_music` (default), `spotify`, `youtube`
 
-The track data are `title`, `artist`, `album`, `cover_url`, `duration_ms`, `track_number`, `total_tracks`, `disc_number`, `total_discs` and `year`.
+The track data are `title`, `artist`, `album`, `album_artist`, `cover_url`, `duration_ms`, `track_number`, `total_tracks`, `disc_number`, `total_discs` and `year`. `album_artist` names the artist folder and the ALBUMARTIST tag. Without it, `artist` is used.
 
 ### Options
 

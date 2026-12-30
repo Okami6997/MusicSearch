@@ -6,10 +6,12 @@ import requests
 
 from backend import tidal
 from backend.amazon import AmazonDownloader
+from backend.applemusic import AppleMusicDownloader
+from backend.spotify import SpotifyDownloader
 from backend.youtube import YouTubeDownloader
 from helpers import TestCase, fake_response
 
-ROW_KEYS = {"title", "artist", "album", "cover_url", "duration_ms", "track_number",
+ROW_KEYS = {"title", "artist", "album", "album_artist", "cover_url", "duration_ms", "track_number",
             "total_tracks", "disc_number", "year", "isrc", "url", "source"}
 
 
@@ -73,8 +75,10 @@ class TidalAlbumTests(PageTestCase):
         artists = ["Tyler, The Creator", "Tyler, The Creator, Kali Uchis", "Tyler, TheX, Y", "Other, Z"]
         self.page = ('<span class="media-artist" title="Artist: Tyler, The Creator">'
                      + tidal_page([(i, i, "t", a, "1:00") for i, a in enumerate(artists, 1)]))
-        self.assertEqual([t["artist"] for t in tidal.fetch_album_tracks("7")],
+        tracks = tidal.fetch_album_tracks("7")
+        self.assertEqual([t["artist"] for t in tracks],
                          ["Tyler, The Creator", "Tyler, The Creator", "Tyler, TheX, Y", "Other, Z"])
+        self.assertEqual({t["album_artist"] for t in tracks}, {"Tyler, The Creator"})
         self.page = ('<span class="media-artist" title="Artist: A &amp; B">'
                      + tidal_page([(1, 1, "t", "A & B, C", "1:00")]))
         self.assertEqual(tidal.fetch_album_tracks("7")[0]["artist"], "A & B")
@@ -210,8 +214,10 @@ class AmazonTests(PageTestCase):
         rows = [amazon_row(f"B{i:09}", i, "t", a) for i, a in enumerate(artists, 1)]
         self.page = ('<div class="headerMetaData grey truncate"><a href="x">\n Sam &amp; Co\n </a></div>'
                      + amazon_album(*rows))
-        self.assertEqual([t["artist"] for t in AmazonDownloader().expand_album("B0ALBUM000")],
+        tracks = AmazonDownloader().expand_album("B0ALBUM000")
+        self.assertEqual([t["artist"] for t in tracks],
                          ["Sam & Co"] * 9 + ["Sam & Company", "Sam & Co Smith", "Y, Sam & Co", "Z"])
+        self.assertEqual({t["album_artist"] for t in tracks}, {"Sam & Co"})
 
     def test_discs_with_one_track_each(self):
         self.page = amazon_album(self.ROWS[2], amazon_row("B000000004", 1, "b", "Z"))
@@ -286,6 +292,50 @@ class AmazonTests(PageTestCase):
             with self.subTest(call.__name__), self.assertRaises(requests.HTTPError):
                 call("B000000001")
         self.assertEqual(self.urls, ["https://music.amazon.com/embed/B000000001"] * 2)
+
+
+class AlbumArtistTests(PageTestCase):
+    """The pages with a fixture above are tested there."""
+
+    def test_spotify(self):
+        entity = {"title": "Alb", "artists": [{"name": "Daft Punk"}], "trackList": [
+            {"title": "One", "subtitle": "Daft Punk, Pharrell Williams"}]}
+        data = {"props": {"pageProps": {"state": {"data": {"entity": entity}}}}}
+        self.page = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script>'
+        [track] = SpotifyDownloader().expand_album("abc")
+        self.assertEqual((track["artist"], track["album_artist"]), ("Daft Punk, Pharrell Williams", "Daft Punk"))
+
+    def test_apple(self):
+        song = {"wrapperType": "track", "trackName": "t", "artistName": "A & B", "collectionId": 1}
+        other = {**song, "collectionArtistName": "Various Artists"}
+        collection = {"wrapperType": "collection", "collectionId": 1, "artistName": "A"}
+        for rows, expected in (([collection, song, other], ["A", "A"]), ([other], ["Various Artists"]),
+                               # A lookup of one track: its artist is not known to be the album artist.
+                               ([song], [""])):
+            apple = AppleMusicDownloader()
+            with patch.object(apple.session, "get", return_value=fake_response({"results": rows})):
+                self.assertEqual([t["album_artist"] for t in apple.expand_album("1")], expected)
+
+    def test_apple_album_has_one_year(self):
+        songs = [{"wrapperType": "track", "releaseDate": f"{year}-01-01"} for year in (1999, 2003)]
+        collection = {"wrapperType": "collection", "releaseDate": "2005-01-01"}
+        apple = AppleMusicDownloader()
+        for rows, expected in (([collection, *songs], ["2005", "2005"]), (songs, ["1999", "1999"])):
+            with patch.object(apple.session, "get", return_value=fake_response({"results": rows})):
+                self.assertEqual([t["year"] for t in apple.expand_album("1")], expected)
+        # A playlist has no album year.
+        self.assertEqual([t["year"] for t in apple._normalize_tracks(songs, {})], ["1999", "2003"])
+
+    def test_youtube(self):
+        for title, artists, expected in (("Album - A", ("B - Topic", "B", "C"), "B"),
+                                         ("Album - A", ("B", "C"), "Various Artists"),
+                                         ("My mix", ("B", "B"), "")):
+            with self.subTest(title, artists=artists), patch("yt_dlp.YoutubeDL") as ytdl:
+                extract = ytdl.return_value.__enter__.return_value.extract_info
+                extract.return_value = {"title": title, "entries": [{"id": "x", "uploader": a} for a in artists]}
+                tracks = YouTubeDownloader().expand_album("PLx")
+                self.assertEqual({t["album_artist"] for t in tracks}, {expected})
+                self.assertEqual([t["artist"] for t in tracks], [a.removesuffix(" - Topic") for a in artists])
 
 
 class YouTubeTests(unittest.TestCase):

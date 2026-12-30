@@ -288,6 +288,45 @@ class AlbumTests(ApiTestCase):
                 self.assertIn("no data", response.get_json()["error"])
         self.manager.add_track.assert_not_called()
 
+    def test_every_album_route_passes_the_album_artist_to_one_folder(self):
+        manager = self.offline_manager()
+        self.start_object(app_module, "download_manager", manager)
+        rows = [{"title": t, "artist": artist, "album": "Alb", "album_artist": "A", "cover_url": "", "url": "",
+                 "isrc": "", "duration_ms": 0, "track_number": n, "total_tracks": 2, "disc_number": 1, "year": ""}
+                for n, (t, artist) in enumerate((("One", "A"), ("Two", "A, Guest")), 1)]
+        for target in ("backend.spotify.SpotifyDownloader", "backend.amazon.AmazonDownloader",
+                       "backend.youtube.YouTubeDownloader"):
+            self.start(f"{target}.expand_album", return_value=rows)
+        self.tidal_rows(return_value=rows)
+        performers = [{"title": "One", "performer": {"name": "A"}}, {"title": "Two", "performer": {"name": "B"}}]
+        self.start_object(QobuzDownloader, "__init__", lambda s: setattr(s, "session", MagicMock(
+            get=lambda *a, **k: fake_response({"title": "Alb", "artist": {"name": "A"},
+                                               "tracks": {"items": performers}}))))
+        itunes = [{"wrapperType": "collection", "artistName": "A", "releaseDate": "2005-01-01"},
+                  {"wrapperType": "track", "trackName": "Two", "artistName": "A & B", "collectionName": "Alb",
+                   "releaseDate": "1967-01-01"}]
+
+        def check(source):
+            tasks = list(manager.tasks.values())
+            self.assertEqual({t.album_artist for t in tasks}, {"A"}, source)
+            if source == "itunes":
+                self.assertEqual({t.year for t in tasks}, {"2005"})
+            self.assertEqual({os.path.basename(os.path.dirname(manager._target(t)[0])) for t in tasks}, {"A"})
+            manager.tasks.clear()
+
+        for source in ("spotify", "amazon", "youtube", "tidal", "deezer", "qobuz", "itunes"):
+            if source == "itunes":
+                self.get.side_effect = lambda url, **kwargs: fake_response({"results": itunes})
+                items = self.send("GET", "/api/search/expand?kind=album&source=itunes&id=1").get_json()["items"]
+                self.assertEqual((items[0]["album_artist"], items[0]["year"]), ("A", "2005"))
+            self.assertEqual(self.download(source, "42").status_code, 200, source)
+            check(source)
+        # "Download all" and the button of one track send the rows back.
+        self.send("POST", "/api/download/batch", json={"tracks": rows})
+        check("batch")
+        self.send("POST", "/api/download", json=rows[1])
+        check("one track")
+
     def tidal_rows(self, **kwargs):
         return self.start_object(app_module.tidal, "fetch_album_tracks", **kwargs)
 

@@ -93,6 +93,7 @@ class DownloadTask:
     title: str = ""
     artist: str = ""
     album: str = ""
+    album_artist: str = ""  # names the folder and the ALBUMARTIST tag; empty: the artist
     year: str = ""
     cover_url: str = ""
     duration_ms: int = 0
@@ -177,7 +178,7 @@ class DownloadManager:
                   total_tracks: int = 0, disc_number: int = 0,
                   total_discs: int = 0, year: str = "",
                   batch_id: str = "", batch_seq: int = 0,
-                  requested_source: str = "",
+                  requested_source: str = "", album_artist: str = "",
                   options: Optional[dict] = None) -> str:
         """Add a track to the download queue. Provide URL or ISRC."""
         task_id = str(uuid.uuid4())[:8]
@@ -196,7 +197,7 @@ class DownloadManager:
             options=options or {}, preferred_source=preferred_source,
             id=task_id, url=url, isrc=isrc,
             title=title or url or isrc, artist=artist,
-            album=album, year=year, cover_url=cover_url, duration_ms=duration_ms,
+            album=album, album_artist=album_artist, year=year, cover_url=cover_url, duration_ms=duration_ms,
             requested_source=requested_source,
             track_number=track_number, total_tracks=total_tracks,
             disc_number=disc_number, total_discs=total_discs,
@@ -740,7 +741,6 @@ class DownloadManager:
 
     def _download(self, task: DownloadTask, links: dict, isrc: str,
                   progress_cb) -> str:
-        # Lidarr-compatible layout: Artist / Album (Year) / track - Title
         # Use resolved metadata if title not provided
         resolved_title = links.get("title", "") if isinstance(links, dict) else ""
         resolved_artist = links.get("artist", "") if isinstance(links, dict) else ""
@@ -755,17 +755,8 @@ class DownloadManager:
         if not task.album and resolved_album:
             task.album = resolved_album
 
-        safe_artist = self._safe_name(task.artist or "Unknown Artist")
-        safe_album = self._safe_name(task.album or "Unknown Album")
-        year = (task.year or "").strip()
-        album_folder = f"{safe_album} ({year})" if year else safe_album
-        safe_title = self._safe_name(task.title if self._has_real_title(task) else (task.isrc or "track"))
-        if task.track_number:
-            filename = f"{task.track_number:02d} - {safe_title}.flac"
-        else:
-            filename = f"{safe_title}.flac"
-
-        album_dir = os.path.join(self.output_dir, safe_artist, album_folder)
+        album_dir, stem = self._target(task)
+        filename = f"{stem}.flac"
         os.makedirs(album_dir, exist_ok=True)
 
         sources = self._ordered_sources(links, isrc, task)
@@ -838,6 +829,17 @@ class DownloadManager:
             target = YouTubeDownloader._free_path(os.path.join(album_dir, stem), ext)
             os.replace(filepath, target)
             return target
+
+    def _target(self, task: DownloadTask) -> tuple[str, str]:
+        """The album folder of a task and the file name without extension."""
+        # Lidarr-compatible layout: Artist / Album (Year) / track - Title
+        artist = self._safe_name(task.album_artist or task.artist or "Unknown Artist")
+        album = self._safe_name(task.album or "Unknown Album")
+        year = (task.year or "").strip()
+        title = self._safe_name(task.title if self._has_real_title(task) else (task.isrc or "track"))
+        if task.track_number:
+            title = f"{task.track_number:02d} - {title}"
+        return os.path.join(self.output_dir, artist, f"{album} ({year})" if year else album), title
 
     def _ordered_sources(self, links: dict, isrc: str, task: DownloadTask):
         sources = []
@@ -1050,7 +1052,7 @@ class DownloadManager:
         meta = Metadata(
             title=task.title if self._has_real_title(task) else "",
             artist=task.artist, album=task.album,
-            album_artist=task.artist,
+            album_artist=task.album_artist or task.artist,
             track_number=task.track_number or 0,
             total_tracks=task.total_tracks or 0,
             disc_number=task.disc_number or 0,
@@ -1152,18 +1154,9 @@ class DownloadManager:
 
     def _move_to_task_path(self, filepath: str, task: DownloadTask) -> str:
         ext = os.path.splitext(filepath)[1] or ".flac"
-        safe_artist = self._safe_name(task.artist or "Unknown Artist")
-        safe_album = self._safe_name(task.album or "Unknown Album")
-        year = (task.year or "").strip()
-        album_folder = f"{safe_album} ({year})" if year else safe_album
-        safe_title = self._safe_name(task.title or task.url or task.isrc or "track")
-        if task.track_number:
-            filename = f"{task.track_number:02d} - {safe_title}{ext}"
-        else:
-            filename = f"{safe_title}{ext}"
-        target_dir = os.path.join(self.output_dir, safe_artist, album_folder)
+        target_dir, stem = self._target(task)
         os.makedirs(target_dir, exist_ok=True)
-        target_path = os.path.join(target_dir, filename)
+        target_path = os.path.join(target_dir, stem + ext)
         if os.path.abspath(target_path) == os.path.abspath(filepath):
             return filepath
         if os.path.exists(target_path):

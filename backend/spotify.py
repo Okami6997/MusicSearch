@@ -318,6 +318,7 @@ class SpotifyDownloader:
                     "title": t.get("title") or t.get("name", ""),
                     "artist": artist,
                     "album": album_name,
+                    "album_artist": album_artist,
                     "cover_url": cover_url,
                     "duration_ms": t.get("duration", 0),
                     "track_number": idx + 1,
