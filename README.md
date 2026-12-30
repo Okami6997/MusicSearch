@@ -4,7 +4,7 @@
 [![Release](https://github.com/Okami6997/MusicSearch/actions/workflows/release.yml/badge.svg)](https://github.com/Okami6997/MusicSearch/actions/workflows/release.yml)
 [![Newest version](https://img.shields.io/github/v/release/Okami6997/MusicSearch)](https://github.com/Okami6997/MusicSearch/releases/latest)
 
-MusicSearch is a self-hosted web application that searches several music services at the same time, downloads tracks with complete metadata, and manages the resulting audio files. The files work directly in media servers such as Navidrome and Lidarr.
+MusicSearch is a self-hosted web application that searches several music services at the same time, downloads tracks with complete metadata, and manages the resulting audio files. The files work directly in media servers such as Navidrome.
 
 The web interface uses the name SongsFetch.
 
