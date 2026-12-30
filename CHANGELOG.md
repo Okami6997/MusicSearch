@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.6.0](https://github.com/Okami6997/MusicSearch/compare/v1.5.0...v1.6.0) (2026-12-30)
+
+
+### Features
+
+* play downloaded music in the app ([#50](https://github.com/Okami6997/MusicSearch/issues/50)) ([2d3051a](https://github.com/Okami6997/MusicSearch/commit/2d3051a2acacb0859c23ef34e0972be3d8aa0166)), refs [#43](https://github.com/Okami6997/MusicSearch/issues/43)
+* play previews for the results of all services ([#58](https://github.com/Okami6997/MusicSearch/issues/58)) ([7b0408d](https://github.com/Okami6997/MusicSearch/commit/7b0408d5cd80e278da01c48bc4407e75ab627ed4)), refs [#34](https://github.com/Okami6997/MusicSearch/issues/34)
+* **ui:** add the gramophone look ([#52](https://github.com/Okami6997/MusicSearch/issues/52)) ([683c3ef](https://github.com/Okami6997/MusicSearch/commit/683c3efca6e34a8dab0d7e11b2f3e94725a8eb89))
+
+
+### Bug fixes
+
+* keep existing files when a song is downloaded again ([fa66136](https://github.com/Okami6997/MusicSearch/commit/fa661369b98388d0f331ce21773fa3a7d6c021bc)), refs [#53](https://github.com/Okami6997/MusicSearch/issues/53)
+* put albums with guest artists into one folder ([fa66136](https://github.com/Okami6997/MusicSearch/commit/fa661369b98388d0f331ce21773fa3a7d6c021bc)), refs [#54](https://github.com/Okami6997/MusicSearch/issues/54)
+* show artists with a dot at the start in the library ([fa66136](https://github.com/Okami6997/MusicSearch/commit/fa661369b98388d0f331ce21773fa3a7d6c021bc)), refs [#56](https://github.com/Okami6997/MusicSearch/issues/56)
+
 ## [1.5.0](https://github.com/Okami6997/MusicSearch/compare/v1.4.1...v1.5.0) (2026-12-29)
 
 
